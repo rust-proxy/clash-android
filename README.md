@@ -1,24 +1,33 @@
 # Clash Android
 
-基于 clash-rs 的 Android 代理客户端。VPN 模式支持分应用代理，KernelSU TPROXY 可代理全设备的 TCP 和 UDP，并保留系统 VPN 槽位。
+Clash Android 是基于 clash-rs 的 Android 代理客户端，支持 Android 6.0（API 23）及以上版本。VPN 模式支持分应用代理。安装 KernelSU 模块后，可用 TPROXY 代理设备的 TCP 和 UDP 流量，并保留系统 VPN 槽位。
 
-[下载 APK](https://github.com/rust-proxy/clash-android/releases) · 支持 `arm64-v8a`、`armeabi-v7a` 和 `x86_64`，通用包包含全部三种架构。
+## 下载
 
-## 主要功能
+按设备架构选择 `arm64-v8a`、`armeabi-v7a` 或 `x86_64` 的 APK，也可以安装包含三种架构的通用包。[下载 APK](https://github.com/rust-proxy/clash-android/releases)
 
-- 从本地文件或订阅链接导入配置，支持校验、切换和手动更新订阅，也可通过 LocalSend 在局域网分享配置和订阅链接。
-- 切换代理节点、批量测速，查看流量、内存和活跃连接，以及每条连接命中的规则和代理链。
-- 支持深色模式、界面缩放，以及稳定版和测试版的应用内更新。
+## VPN 快速上手
 
-## 使用 KernelSU TPROXY
+1. 在「配置」页导入本地文件或订阅链接，然后激活该配置。
+2. 回到首页启动代理。首次启动时，按系统提示授予 VPN 连接权限。
+3. 如需指定哪些应用走代理，在设置中配置分应用代理。
 
-1. 停止当前代理，在「设置 → 代理模式」选择 KernelSU TPROXY。
-2. 点击「安装或更新模块」，在 KernelSU 管理器确认安装，并在「超级用户」中授权 Clash Android。
-3. 返回首页启动代理。退出或强行停止 App 后代理仍会运行。要停止代理并清理规则，请重新打开 App，点击首页的停止按钮。
+配置可以随时切换，订阅可以手动更新。也可以通过 LocalSend 在局域网分享配置和订阅链接。
 
-「接管系统 DNS」默认将非回环单播的 TCP/UDP 53 流量交给 Clash DNS。严格私人 DNS 和应用内 DoH 使用各自的加密通道。启用 IPv6 需要内核支持 IPv6 TPROXY。
+运行后可以切换节点、批量测速，查看流量、内存和活跃连接。连接详情显示命中的规则和代理链。应用支持深色模式、界面缩放，以及稳定版和测试版的应用内更新。
 
-模块使用 fwmark 的第 28 位（`0x10000000`）。请确认系统和其他模块未占用该位，并为出站 `routing-mark` 选用其他位。运行统计和网络诊断可在 KernelSU 管理器的模块 WebUI 查看。
+## KernelSU TPROXY
+
+1. 先停止当前代理，然后进入「设置 → 代理模式」选择 KernelSU TPROXY。
+2. 点击「安装或更新模块」，在 KernelSU 管理器中确认安装，并在「超级用户」里为 Clash Android 授予权限。
+3. 返回首页启动代理。从最近任务划掉或强行停止 App 后，代理仍会运行。要停止代理并清理规则，请重新打开 App，点击首页的停止按钮。
+
+### DNS、IPv6 与 fwmark 说明
+
+- 「接管系统 DNS」默认将非回环单播的 TCP/UDP 53 流量交给 Clash DNS。严格私人 DNS 和应用内 DoH 走各自的加密通道。
+- 启用 IPv6 需要系统内核支持 IPv6 TPROXY。
+- 模块占用 fwmark 第 28 位（`0x10000000`）。请确保系统和其他模块未占用该位，并为出站 `routing-mark` 避开该位。
+- 运行统计与网络诊断可在 KernelSU 管理器的模块 WebUI 中查看。
 
 ## 截图
 
@@ -28,19 +37,26 @@
 
 ## 开发
 
-构建需要 JDK、Android SDK、[项目指定的 NDK](gradle.properties)、Rust 及对应的 Android 目标、`cargo-ndk`、`just` 和 Node.js 22.12+（含 npm）。
+源码构建需要 JDK 25、Android SDK 和指定版本的 NDK。SDK 与 NDK 版本分别记录在 [Android 构建配置](app/build.gradle.kts) 和 [Gradle 属性](gradle.properties) 中。
+
+为 Rust 安装 `aarch64-linux-android`、`armv7-linux-androideabi` 和 `x86_64-linux-android` 三个目标，并准备 `cargo-ndk`、`just` 和 Node.js 22.12+（含 npm）。生成绑定还需要 `sh`。
 
 | 命令 | 用途 |
 | --- | --- |
 | `just generate-bindings` | 每次修改 Rust 后更新 Kotlin 绑定 |
-| `just phone` | 构建仅含 arm64 的 Debug APK |
-| `just build` | 构建三架构 Debug APK |
+| `just phone` | 构建仅含 `arm64-v8a` 的 Debug APK |
+| `just build` | 构建三架构 Debug APK（Windows 可用 `.\gradlew.bat :app:assembleDebug`） |
 | `just module` | 生成三架构模块包 `build/kernelsu/clash-android-tproxy.zip` |
 
-生成绑定、构建 APK 和打包 KernelSU 模块时，Rust 产物都写入 Cargo 配置的 target 目录。可以在 `.cargo/config.toml` 中设置 `build.target-dir`，也可以通过环境变量 `CARGO_TARGET_DIR` 临时覆盖。
+生成绑定、构建 APK 和打包 KernelSU 模块时，Rust 产物都会写入 Cargo 配置的 target 目录。可在 `.cargo/config.toml` 中设置 `build.target-dir`，或通过环境变量 `CARGO_TARGET_DIR` 临时覆盖。
+
+页面、服务和原生传输的状态转换及回归测试入口见 [应用状态与业务边界](docs/state-and-business-boundaries.md)。
 
 ### 模拟器流量测试（Android 10+）
 
-在宿主机运行 `python traffic-test/echo_server.py`，再用 `.\gradlew.bat :traffic-test:installDebug` 安装「流量测试」。先关闭代理，以默认目标 `10.0.2.2:39007` 测试 TCP、UDP 和系统 DNS。再将测试应用纳入代理范围，启动代理并复测。验证远端节点时，将目标改为该节点可达的回显服务，对照请求编号、来源地址和 Clash 日志确认路径。
+1. 在宿主机运行 `python traffic-test/echo_server.py`，并通过 `.\gradlew.bat :traffic-test:installDebug` 安装「流量测试」。
+2. 先关闭代理，以默认目标 `10.0.2.2:39007` 测试 TCP、UDP 和系统 DNS。
+3. 将「流量测试」纳入代理范围，启动代理后再次测试。
+4. 验证远端节点时，将目标改为该节点可达的回显服务，结合请求编号、来源地址和 Clash 日志确认实际路径。
 
 图标 *wind* 来自 [loading.io](https://loading.io/icon/to8zzb)。
