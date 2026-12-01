@@ -11,7 +11,7 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace.dependencies]
-uniffi = { version = "0.32.2", features = ["tokio"] }
+uniffi = { version = "0.33.0", features = ["tokio"] }
 async-compat = "0.2.5"
 
 [profile.release]
