@@ -60,6 +60,8 @@ Clash Android 是基于 clash-rs 的 Android 代理客户端，支持 Android 7.
 
 GitHub Actions 在 PR 和主分支构建中将同一次构建的调试 APK 和模块交给独立的 Ubuntu runner。它创建一次性的 API 35 KernelSU AVD，执行 `just test-emulator --prebuilt`。八组测试全部通过后，可在该次运行的 Artifacts 中下载 `emulator-report-<SHA>-<attempt>`，其中包含 `results.json`。
 
+要在 runner 上交互排查，用 `gh run rerun <run-id> --job <emulator-job-id> --debug` 重跑模拟器作业。从 `Open Upterm for a debug re-run` 步骤复制 SSH 命令，使用 GitHub 账号已登记公钥对应的私钥连接。普通步骤结束后，Upterm 最多等待 15 分钟供调试者接入。
+
 在已安装 `traffic-test` 调试 APK 和 androidTest APK 的设备上，也可以单独运行探针：
 
 ```sh
