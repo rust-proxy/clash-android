@@ -120,10 +120,24 @@ jobs:
             echo "version=dev-$(git rev-parse --short HEAD)" >> $GITHUB_OUTPUT
           fi
 
-      - name: Build Debug APK
-        if: github.event_name == 'pull_request'
+      - name: Build emulator test packages
+        if: "!startsWith(github.ref, 'refs/tags/')"
         run: |
-          ./gradlew --build-cache app:assembleDebug
+          ./gradlew --build-cache :app:assembleDebug :app:packageKernelSuModule :traffic-test:assembleDebug :traffic-test:assembleDebugAndroidTest
+
+      - name: Pass test packages to the emulator
+        if: "!startsWith(github.ref, 'refs/tags/')"
+        uses: actions/upload-artifact@v7
+        with:
+          name: emulator-packages
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            build/kernelsu/clash-android-tproxy.zip
+            traffic-test/build/outputs/apk/debug/traffic-test-debug.apk
+            traffic-test/build/outputs/apk/androidTest/debug/traffic-test-debug-androidTest.apk
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
 
       - name: Build Release APKs
         if: github.event_name != 'pull_request'
@@ -243,6 +257,33 @@ jobs:
             gh release edit "$TAG_NAME" --draft=false --prerelease --notes-file CHANGELOG.md
           fi
 
-
-
-
+  emulator:
+    name: Android emulator traffic matrix
+    needs: build
+    if: "!startsWith(github.ref, 'refs/tags/')"
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 40
+    env:
+      CLASH_TEST_AVD: ClashKsu35
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: emulator-packages
+      - uses: taiki-e/install-action@v2.90.11
+        with:
+          tool: just,uv
+      - name: Prepare disposable API 35 KernelSU AVD
+        run: bash .github/emulator/prepare.sh
+      - name: Run all eight traffic combinations
+        run: just test-emulator --prebuilt
+      - name: Upload emulator JSON report
+        uses: actions/upload-artifact@v7
+        with:
+          name: emulator-report-${{ github.sha }}-${{ github.run_attempt }}
+          path: build/emulator-tests/*/results.json
+          if-no-files-found: error

@@ -58,6 +58,8 @@ Clash Android 是基于 clash-rs 的 Android 代理客户端，支持 Android 7.
 
 运行需要项目的 Android 构建环境、`just`、`uv` 和一个 API 35 KernelSU 测试 AVD。AVD 需要支持 `adb shell su 0`，并预先向调试包 `rs.clash.android.dev` 授予 root，能通过 `10.0.2.2` 和 `fec0::2` 访问宿主机，并能解析和连接 `example.com:443`。默认使用 `ClashKsu35` 和 `~/.android/ksu-clash-api35/ramdisk-ksu.img`，可用 `CLASH_TEST_AVD`、`CLASH_TEST_RAMDISK` 指定匹配的 AVD 和 ramdisk。命令会在宿主机的两个回环地址上启动端口为 `39007` 的回显服务，并在结束后关闭服务和测试模拟器。
 
+GitHub Actions 在 PR 和主分支构建中将同一次构建的调试 APK 和模块交给独立的 Ubuntu runner。它创建一次性的 API 35 KernelSU AVD，执行 `just test-emulator --prebuilt`。八组测试全部通过后，可在该次运行的 Artifacts 中下载 `emulator-report-<SHA>-<attempt>`，其中包含 `results.json`。
+
 在已安装 `traffic-test` 调试 APK 和 androidTest APK 的设备上，也可以单独运行探针：
 
 ```sh

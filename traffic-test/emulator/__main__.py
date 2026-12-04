@@ -1,5 +1,6 @@
 """Run the VPN/TPROXY traffic matrix on a disposable KernelSU emulator."""
 
+import argparse
 import ipaddress
 import itertools
 import json
@@ -296,6 +297,9 @@ def check_settings(device, mode, ipv6, fake_ip):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--prebuilt", action="store_true", help="use test packages already built for this checkout")
+    args = parser.parse_args()
     sdk_path = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
     properties = ROOT / "local.properties"
     if not sdk_path and properties.is_file():
@@ -320,11 +324,12 @@ def main():
     env.pop("KEYSTORE_FILE", None)
     env.pop("ANDROID_SPLIT_ABI_ENABLE", None)
     try:
-        if not (ROOT / "core/src/main/java/uniffi/clash_android_ffi/clash_android_ffi.kt").is_file():
-            subprocess.run(["just", "generate-bindings", "--locked"], cwd=ROOT, env=env, check=True)
-        subprocess.run([ROOT / ("gradlew.bat" if os.name == "nt" else "gradlew"), ":app:assembleDebug",
-                        ":app:packageKernelSuModule", ":traffic-test:assembleDebug", ":traffic-test:assembleDebugAndroidTest"],
-                       cwd=ROOT, env=env, check=True)
+        if not args.prebuilt:
+            if not (ROOT / "core/src/main/java/uniffi/clash_android_ffi/clash_android_ffi.kt").is_file():
+                subprocess.run(["just", "generate-bindings", "--locked"], cwd=ROOT, env=env, check=True)
+            subprocess.run([ROOT / ("gradlew.bat" if os.name == "nt" else "gradlew"), ":app:assembleDebug",
+                            ":app:packageKernelSuModule", ":traffic-test:assembleDebug", ":traffic-test:assembleDebugAndroidTest"],
+                           cwd=ROOT, env=env, check=True)
         with ExitStack() as stack:
             logs = {family: stack.enter_context(echo_server(directory, family, address))
                     for family, address in [("v4", "127.0.0.1"), ("v6", "::1")]}
