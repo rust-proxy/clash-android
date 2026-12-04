@@ -104,9 +104,11 @@ def emulator(sdk, directory):
         console.listen(1)
         console.settimeout(1)
         report = f"tcp:{console.getsockname()[1]},max=60"
+        dns_server = os.environ.get("CLASH_TEST_DNS_SERVER")
+        dns_args = ["-dns-server", dns_server] if dns_server else []
         process = subprocess.Popen([sdk / "emulator" / ("emulator" + binary), "-avd", name,
                                     "-ramdisk", ramdisk.resolve(), "-read-only", "-no-snapshot",
-                                    "-no-window", "-no-audio", "-no-boot-anim", "-report-console", report],
+                                    "-no-window", "-no-audio", "-no-boot-anim", "-report-console", report, *dns_args],
                                    stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         device = None
         try:

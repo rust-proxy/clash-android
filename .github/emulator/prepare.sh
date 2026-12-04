@@ -30,6 +30,14 @@ chmod +x ksud
 echo "CLASH_TEST_RAMDISK=$work/ramdisk.img" >> "$GITHUB_ENV"
 echo "CLASH_TEST_KSU_MANAGER=$work/manager.apk" >> "$GITHUB_ENV"
 
+# Use the runner's upstream DNS instead of passing systemd-resolved's loopback stub to the guest.
+if [[ -r /run/systemd/resolve/resolv.conf ]]; then
+  dns=$(awk '$1 == "nameserver" && $2 !~ /^127\./ && $2 != "::1" { print $2; exit }' /run/systemd/resolve/resolv.conf)
+  if [[ -n "$dns" ]]; then
+    echo "CLASH_TEST_DNS_SERVER=$dns" >> "$GITHUB_ENV"
+  fi
+fi
+
 echo no | avdmanager create avd --name "$CLASH_TEST_AVD" --package "$package" --device pixel_6
 "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx "$CLASH_TEST_AVD"
 printf 'KERNEL=="kvm", OWNER="%s", GROUP="kvm", MODE="0660", OPTIONS+="static_node=kvm"\n' "$(id -un)" \
