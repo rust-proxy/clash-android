@@ -18,7 +18,7 @@ import kotlin.coroutines.resumeWithException
 internal suspend fun fakeIpV6Connect(
 	domain: String,
 	cidr: String,
-): String {
+): FakeIpTlsResult {
 	val prefix = cidr.substringBefore('/')
 	val bits = cidr.substringAfter('/', "").toIntOrNull()
 	val network = runCatching { InetAddresses.parseNumericAddress(prefix) }.getOrNull()
@@ -51,7 +51,7 @@ internal suspend fun fakeIpV6Connect(
 					continuation.resumeWithException(ProbeError(R.string.connect_failed, address.hostAddress.orEmpty(), reason))
 					return@suspendCancellableCoroutine
 				}
-			continuation.resume("$host → [${address.hostAddress}]:443 · $protocol")
+			continuation.resume(FakeIpTlsResult(host, address.hostAddress.orEmpty(), protocol))
 		}
 	}
 }

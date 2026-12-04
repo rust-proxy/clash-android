@@ -62,7 +62,7 @@ internal class ProbeViewModel(
 										val token = echo(address, portText, udp = probe == Probe.UDP)
 										context.getString(R.string.verified_echo, token)
 									}
-									Probe.FAKE_IPV6 -> fakeIpV6Connect(dnsName, prefix)
+									Probe.FAKE_IPV6 -> fakeIpV6Connect(dnsName, prefix).let { "${it.host} → [${it.address}]:443 · ${it.protocol}" }
 									Probe.DNS -> dnsLookup(dnsName).mapNotNull { it.hostAddress }.distinct().joinToString("\n")
 								}
 							}

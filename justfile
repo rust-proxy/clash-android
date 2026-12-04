@@ -29,3 +29,8 @@ module:
 # Build an arm64-only debug APK for a physical phone.
 phone:
   ./gradlew -PphoneArm64=true :app:assembleDebug
+
+[script("uv", "run", "--no-project", "python")]
+test-emulator:
+  import runpy
+  runpy.run_path("traffic-test/emulator", run_name="__main__")

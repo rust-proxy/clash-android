@@ -32,6 +32,7 @@ replay_pid*
 /.idea/*
 .DS_Store
 /build
+/traffic-test/emulator/__pycache__/
 /buildSrc/build/
 /kernelsu/target/
 /kernelsu/webui/node_modules/

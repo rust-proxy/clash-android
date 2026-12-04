@@ -54,6 +54,20 @@ Clash Android 是基于 clash-rs 的 Android 代理客户端，支持 Android 7.
 
 ### 模拟器流量测试（Android 10+）
 
+`just test-emulator` 在本地构建调试 APK 和 KernelSU 模块，启动一次只读的模拟器，依次测试 VPN / TPROXY、IPv6 开关和 Fake-IP 开关的全部 8 种组合。测试前后会在停止代理的状态下校验 IPv4 和 IPv6 回显。逐组结果保存在 `build/emulator-tests/<运行目录>/results.json`，同目录包含宿主机的 TCP、UDP 回显记录。任一组合失败时命令返回非零状态。
+
+运行需要项目的 Android 构建环境、`just`、`uv` 和一个 API 35 KernelSU 测试 AVD。AVD 需要支持 `adb shell su 0`，并预先向调试包 `rs.clash.android.dev` 授予 root，能通过 `10.0.2.2` 和 `fec0::2` 访问宿主机，并能解析和连接 `example.com:443`。默认使用 `ClashKsu35` 和 `~/.android/ksu-clash-api35/ramdisk-ksu.img`，可用 `CLASH_TEST_AVD`、`CLASH_TEST_RAMDISK` 指定匹配的 AVD 和 ramdisk。命令会在宿主机的两个回环地址上启动端口为 `39007` 的回显服务，并在结束后关闭服务和测试模拟器。
+
+在已安装 `traffic-test` 调试 APK 和 androidTest APK 的设备上，也可以单独运行探针：
+
+```sh
+adb -s <serial> shell am instrument -w -r -e class rs.clash.traffictest.TrafficProbeTest rs.clash.traffictest.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+`INSTRUMENTATION_STATUS: probes=` 后是单行 JSON。每个探针返回耗时以及结果值或错误；八组组合各自的通过条件由宿主脚本判定。可用 `-e v4`、`-e v6`、`-e port` 指定回显目标，`-e domain`、`-e range6` 指定 DNS/TLS 域名和预期 IPv6 地址池。
+
+手动测试：
+
 1. 在宿主机运行 `python traffic-test/echo_server.py`，并通过 `.\gradlew.bat :traffic-test:installDebug` 安装「流量测试」。
 2. 先关闭代理，以默认目标 `10.0.2.2:39007` 测试 TCP、UDP 和系统 DNS。
 3. 将「流量测试」纳入代理范围，启动代理后再次测试。

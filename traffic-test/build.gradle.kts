@@ -15,6 +15,7 @@ android {
 	buildToolsVersion = rootProject.extra["buildToolsVersion"] as String
 	defaultConfig {
 		applicationId = "rs.clash.traffictest"
+		testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 		minSdk = 29
 		targetSdk = 37
 		versionCode = 1
@@ -34,5 +35,7 @@ dependencies {
 	implementation(libs.androidx.activity.compose)
 	implementation(libs.androidx.material3)
 	implementation(libs.androidx.lifecycle.viewmodel.compose)
+	androidTestImplementation(libs.androidx.junit)
+	androidTestImplementation(libs.androidx.test.runner)
 	ktlintRuleset(libs.ktlint.compose.rules)
 }
