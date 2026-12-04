@@ -14,13 +14,24 @@ import rs.clash.android.service.VpnController
 import rs.clash.android.service.coreReadyChanges
 import uniffi.clash_android_ffi.Connection
 
+sealed interface ConnectionRefresh {
+	data object Idle : ConnectionRefresh
+
+	data object Loading : ConnectionRefresh
+
+	data class Failed(
+		val message: String,
+	) : ConnectionRefresh
+}
+
 data class ConnectionsUiState(
 	val connections: List<Connection> = emptyList(),
 	val downloadTotal: Long = 0,
 	val uploadTotal: Long = 0,
-	val isRefreshing: Boolean = false,
-	val errorMessage: String? = null,
-)
+	val refresh: ConnectionRefresh = ConnectionRefresh.Idle,
+) {
+	val errorMessage get() = (refresh as? ConnectionRefresh.Failed)?.message
+}
 
 class ConnectionsViewModel(
 	private val repository: ConnectionsRepository = AppData.core,
@@ -44,11 +55,11 @@ class ConnectionsViewModel(
 	}
 
 	private suspend fun fetchConnections() {
-		state.update { it.copy(isRefreshing = true, errorMessage = null) }
+		state.update { it.copy(refresh = ConnectionRefresh.Loading) }
 		try {
 			val response = repository.getConnections()
 			currentCoroutineContext().ensureActive()
-			if (!vpn.session.value.running) return
+			if (!vpn.session.value.coreReady) return
 			state.value =
 				ConnectionsUiState(
 					connections = response.connections,
@@ -59,10 +70,8 @@ class ConnectionsViewModel(
 			throw e
 		} catch (e: Exception) {
 			currentCoroutineContext().ensureActive()
-			if (!vpn.session.value.running) return
-			state.update { it.copy(connections = emptyList(), errorMessage = e.message ?: e.toString()) }
-		} finally {
-			state.update { it.copy(isRefreshing = false) }
+			if (!vpn.session.value.coreReady) return
+			state.update { it.copy(connections = emptyList(), refresh = ConnectionRefresh.Failed(e.message ?: e.toString())) }
 		}
 	}
 }

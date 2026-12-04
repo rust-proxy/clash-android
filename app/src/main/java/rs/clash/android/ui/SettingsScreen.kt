@@ -100,6 +100,8 @@ private val LanguagePreference.labelRes: Int
 			LanguagePreference.ENGLISH -> R.string.language_english
 		}
 
+private enum class SettingsDialog { ProxyMode, Scale, DarkMode, Language }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Destination<RootGraph>
 @Composable
@@ -109,10 +111,8 @@ fun SettingsScreen(
 	viewModel: SettingsViewModel = viewModel(),
 ) {
 	val session by viewModel.session.collectAsStateWithLifecycle()
-	var showProxyModes by rememberSaveable { mutableStateOf(false) }
-	var showScaleDialog by rememberSaveable { mutableStateOf(false) }
-	var showDarkModeDialog by remember { mutableStateOf(false) }
-	var showLanguageDialog by remember { mutableStateOf(false) }
+
+	var dialog by rememberSaveable { mutableStateOf<SettingsDialog?>(null) }
 	val context = LocalContext.current
 	val scope = rememberCoroutineScope()
 	val activity = context as? MainActivity
@@ -159,7 +159,7 @@ fun SettingsScreen(
 						title = stringResource(R.string.settings_dark_mode),
 						subtitle = stringResource(viewModel.darkModePreference.labelRes),
 						onClick = {
-							showDarkModeDialog = true
+							dialog = SettingsDialog.DarkMode
 						},
 					)
 					HorizontalDivider(modifier = Modifier.padding(start = 56.dp))
@@ -172,7 +172,7 @@ fun SettingsScreen(
 							} else {
 								stringResource(R.string.ui_scale_percent, scale.percent)
 							},
-						onClick = { showScaleDialog = true },
+						onClick = { dialog = SettingsDialog.Scale },
 					)
 					HorizontalDivider(modifier = Modifier.padding(start = 56.dp))
 					SettingsItem(
@@ -180,7 +180,7 @@ fun SettingsScreen(
 						title = stringResource(R.string.settings_language),
 						subtitle = stringResource(viewModel.languagePreference.labelRes),
 						onClick = {
-							showLanguageDialog = true
+							dialog = SettingsDialog.Language
 						},
 					)
 				}
@@ -197,7 +197,7 @@ fun SettingsScreen(
 						icon = Icons.Default.Router,
 						title = stringResource(R.string.proxy_mode),
 						subtitle = stringResource(if (viewModel.kernelSuEnabled) R.string.mode_tproxy else R.string.stat_vpn),
-						onClick = { showProxyModes = true },
+						onClick = { dialog = SettingsDialog.ProxyMode },
 					)
 					HorizontalDivider(modifier = Modifier.padding(start = 56.dp))
 					if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -313,9 +313,9 @@ fun SettingsScreen(
 			}
 		}
 
-		if (showProxyModes) {
+		if (dialog == SettingsDialog.ProxyMode) {
 			AlertDialog(
-				onDismissRequest = { showProxyModes = false },
+				onDismissRequest = { dialog = null },
 				title = { Text(stringResource(R.string.proxy_mode)) },
 				text = {
 					Column(modifier = Modifier.selectableGroup()) {
@@ -329,7 +329,7 @@ fun SettingsScreen(
 									selected = viewModel.kernelSuEnabled == root,
 									onClick = {
 										viewModel.selectKernelSu(root)
-										showProxyModes = false
+										dialog = null
 									},
 								)
 							}
@@ -337,44 +337,44 @@ fun SettingsScreen(
 					}
 				},
 				confirmButton = {
-					TextButton(onClick = { showProxyModes = false }) { Text(stringResource(android.R.string.cancel)) }
+					TextButton(onClick = { dialog = null }) { Text(stringResource(android.R.string.cancel)) }
 				},
 			)
 		}
 
-		if (showScaleDialog) {
+		if (dialog == SettingsDialog.Scale) {
 			UiScaleDialog(
 				scale = scale,
-				onDismiss = { showScaleDialog = false },
+				onDismiss = { dialog = null },
 				onConfirm = {
 					viewModel.updateUiScale(it)
-					showScaleDialog = false
+					dialog = null
 					if ((it ?: scale.recommended) != scale.percent) activity?.recreate()
 				},
 			)
 		}
 
 		// Dark Mode Dialog
-		if (showDarkModeDialog) {
+		if (dialog == SettingsDialog.DarkMode) {
 			DarkModeDialog(
 				currentPreference = viewModel.darkModePreference,
-				onDismiss = { showDarkModeDialog = false },
+				onDismiss = { dialog = null },
 				onConfirm = { preference ->
 					viewModel.updateDarkModePreference(preference)
-					showDarkModeDialog = false
+					dialog = null
 				},
 			)
 		}
 
 		// Language Dialog
-		if (showLanguageDialog) {
+		if (dialog == SettingsDialog.Language) {
 			LanguageDialog(
 				currentPreference = viewModel.languagePreference,
-				onDismiss = { showLanguageDialog = false },
+				onDismiss = { dialog = null },
 				onConfirm = { preference ->
 					val oldPreference = viewModel.languagePreference
 					viewModel.updateLanguagePreference(preference)
-					showLanguageDialog = false
+					dialog = null
 
 					// Recreate activity if language actually changed to apply new locale
 					if (oldPreference != preference) {

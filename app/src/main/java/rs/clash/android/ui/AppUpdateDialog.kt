@@ -59,7 +59,7 @@ internal fun AppUpdateDialog(viewModel: AppUpdateViewModel) {
 				}
 				HorizontalDivider()
 				when (status) {
-					UpdateStatus.Idle, UpdateStatus.Checking -> Text(stringResource(R.string.update_checking))
+					UpdateStatus.Idle, UpdateStatus.Restoring, UpdateStatus.Checking -> Text(stringResource(R.string.update_checking))
 					UpdateStatus.Current -> Text(stringResource(R.string.update_current))
 					is UpdateStatus.Downloading -> Text(stringResource(R.string.update_downloading, status.percent))
 					is UpdateStatus.Failed -> Text(stringResource(status.message))

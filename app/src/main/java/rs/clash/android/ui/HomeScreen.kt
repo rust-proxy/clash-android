@@ -54,6 +54,7 @@ import rs.clash.android.MainActivity
 import rs.clash.android.R
 import rs.clash.android.data.MemoryUsage
 import rs.clash.android.formatSize
+import rs.clash.android.service.VpnSessionState
 import rs.clash.android.ui.components.RuntimeCard
 import rs.clash.android.ui.components.TrafficCard
 import rs.clash.android.ui.components.VpnStatusCard
@@ -62,6 +63,8 @@ import rs.clash.android.viewmodel.HomeAction
 import rs.clash.android.viewmodel.HomeEffect
 import rs.clash.android.viewmodel.HomeViewModel
 import rs.clash.android.viewmodel.SettingsViewModel
+
+private enum class HomeMenu { Actions, ConfirmRestart }
 
 @Destination<RootGraph>(start = true)
 @OptIn(ExperimentalMaterial3Api::class)
@@ -73,11 +76,9 @@ fun HomeScreen(
 	viewModel: HomeViewModel = viewModel(),
 	settings: SettingsViewModel = viewModel(),
 ) {
-	val session by settings.session.collectAsStateWithLifecycle()
 	val context = LocalContext.current
 	val activity = LocalActivity.current as? MainActivity
-	var showActions by remember { mutableStateOf(false) }
-	var showRestartDialog by remember { mutableStateOf(false) }
+	var menu by remember { mutableStateOf<HomeMenu?>(null) }
 
 	val vpnPermissionLauncher =
 		rememberLauncherForActivityResult(
@@ -110,15 +111,15 @@ fun HomeScreen(
 	}
 
 	// Restart confirmation dialog
-	if (showRestartDialog) {
+	if (menu == HomeMenu.ConfirmRestart) {
 		AlertDialog(
-			onDismissRequest = { showRestartDialog = false },
+			onDismissRequest = { menu = null },
 			title = { Text(stringResource(R.string.restart_confirm_title)) },
 			text = { Text(stringResource(R.string.restart_confirm_message)) },
 			confirmButton = {
 				TextButton(
 					onClick = {
-						showRestartDialog = false
+						menu = null
 						viewModel.onAction(HomeAction.RestartVpn)
 					},
 				) {
@@ -126,7 +127,7 @@ fun HomeScreen(
 				}
 			},
 			dismissButton = {
-				TextButton(onClick = { showRestartDialog = false }) {
+				TextButton(onClick = { menu = null }) {
 					Text(stringResource(R.string.cancel))
 				}
 			},
@@ -140,15 +141,15 @@ fun HomeScreen(
 				title = { Text(stringResource(R.string.home_title)) },
 				actions = {
 					Box {
-						IconButton(onClick = { showActions = true }) {
+						IconButton(onClick = { menu = HomeMenu.Actions }) {
 							Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.action_more))
 						}
-						DropdownMenu(expanded = showActions, onDismissRequest = { showActions = false }) {
+						DropdownMenu(expanded = menu == HomeMenu.Actions, onDismissRequest = { menu = null }) {
 							DropdownMenuItem(
 								text = { Text(stringResource(R.string.action_exit_ui_keep_vpn)) },
 								enabled = isVpnRunning && activity != null,
 								onClick = {
-									showActions = false
+									menu = null
 									activity?.exitUiKeepingVpn()
 								},
 							)
@@ -156,8 +157,7 @@ fun HomeScreen(
 								text = { Text(stringResource(R.string.action_restart)) },
 								enabled = isVpnRunning,
 								onClick = {
-									showActions = false
-									showRestartDialog = true
+									menu = HomeMenu.ConfirmRestart
 								},
 							)
 						}
@@ -178,9 +178,8 @@ fun HomeScreen(
 			connections = connections,
 			download = download,
 			upload = upload,
-			isVpnRunning = isVpnRunning,
+			session = uiState.session,
 			rootMode = settings.kernelSuEnabled,
-			starting = session.running && !session.coreReady,
 			onVpnToggle = {
 				viewModel.onAction(if (isVpnRunning) HomeAction.StopVpn else HomeAction.StartVpn)
 			},
@@ -199,12 +198,11 @@ fun OverviewTab(
 	connections: Int,
 	download: Long,
 	upload: Long,
-	isVpnRunning: Boolean,
+	session: VpnSessionState,
 	onVpnToggle: () -> Unit,
 	modifier: Modifier = Modifier,
 	onConnectionsClick: () -> Unit = {},
 	rootMode: Boolean = false,
-	starting: Boolean = false,
 ) {
 	val wide = windowSizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_EXPANDED_LOWER_BOUND)
 	val trafficColumns = if (windowSizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND)) 2 else 1
@@ -214,18 +212,18 @@ fun OverviewTab(
 	) {
 		if (wide) {
 			Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-				VpnStatusCard(running = isVpnRunning, rootMode = rootMode, starting = starting, onClick = onVpnToggle, modifier = Modifier.weight(1f))
+				VpnStatusCard(session = session, rootMode = rootMode, onClick = onVpnToggle, modifier = Modifier.weight(1f))
 				TrafficSummary(download, upload, columns = trafficColumns, modifier = Modifier.weight(1f))
 			}
 		} else {
-			VpnStatusCard(running = isVpnRunning, rootMode = rootMode, starting = starting, onClick = onVpnToggle)
+			VpnStatusCard(session = session, rootMode = rootMode, onClick = onVpnToggle)
 			TrafficSummary(download, upload, columns = trafficColumns)
 		}
 		OverviewHeading(stringResource(R.string.runtime_details))
 		RuntimeCard(
 			memory = memory,
 			connections = connections,
-			running = isVpnRunning,
+			running = session.running,
 			wide = wide,
 			onConnectionsClick = onConnectionsClick,
 		)

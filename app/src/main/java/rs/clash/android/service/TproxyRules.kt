@@ -11,9 +11,11 @@ import java.util.ArrayDeque
 internal class TproxyRules(
 	dir: File,
 ) {
+	private enum class Phase { Clean, Changing, Installed }
+
 	private val undo = ArrayDeque<List<String>>()
-	var installed = false
-		private set
+	private var phase = Phase.Clean
+	val installed get() = phase == Phase.Installed
 
 	// The root-owned journal survives both the controller and the one-shot manager.
 	private val file = AtomicFile(File(dir, "rules.json"))
@@ -23,7 +25,7 @@ internal class TproxyRules(
 		if (file.baseFile.exists() || File(file.baseFile.path + ".bak").exists()) {
 			val saved = JSONObject(file.readFully().decodeToString())
 			if (saved.getString("boot") == boot) {
-				installed = saved.optBoolean("installed")
+				phase = if (saved.optBoolean("installed")) Phase.Installed else Phase.Changing
 				val entries = saved.getJSONArray("undo")
 				for (i in 0 until entries.length()) {
 					val args = entries.getJSONArray(i)
@@ -91,9 +93,11 @@ internal class TproxyRules(
 		config: JSONObject,
 		uid: Int,
 	) {
+		check(phase == Phase.Clean)
+		phase = Phase.Changing
 		installFamily(false, config, uid)
 		if (config.getBoolean("ipv6")) installFamily(true, config, uid)
-		installed = true
+		phase = Phase.Installed
 		save()
 	}
 
@@ -173,7 +177,7 @@ internal class TproxyRules(
 	}
 
 	fun remove() {
-		installed = false
+		phase = Phase.Changing
 		save()
 		val failed = mutableListOf<List<String>>()
 		while (undo.isNotEmpty()) {
@@ -188,6 +192,7 @@ internal class TproxyRules(
 			}
 		}
 		undo.addAll(failed)
+		if (undo.isEmpty()) phase = Phase.Clean
 		save()
 		check(failed.isEmpty()) { "Incomplete TPROXY cleanup" }
 	}

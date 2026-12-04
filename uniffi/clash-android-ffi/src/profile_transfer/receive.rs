@@ -12,35 +12,46 @@ use localsend::{
 use tokio::sync::oneshot;
 
 type Decision = oneshot::Sender<PrepareUploadDecisionV2>;
+enum ReceivePhase {
+    Offered(Decision),
+    AwaitingBoth,
+    AwaitingProfile(Option<String>),
+    AwaitingUrl,
+}
+
 pub(super) struct Pending {
     id: String,
     offer: Offer,
-    decision: Option<Decision>,
-    received_profile: bool,
-    received_url: Option<String>,
+    phase: ReceivePhase,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
 impl TransferSession {
     pub fn answer(&self, id: String, accept: bool) {
         let mut pending = self.pending.lock().unwrap();
-        let Some(p) = pending.as_mut().filter(|p| p.id == id) else {
+        let Some(mut p) =
+            pending.take_if(|p| p.id == id && matches!(p.phase, ReceivePhase::Offered(_)))
+        else {
             return;
         };
-        let Some(tx) = p.decision.take() else {
-            return;
+        let ReceivePhase::Offered(tx) = p.phase else {
+            unreachable!()
         };
         if accept {
             let ids = std::iter::once(p.offer.profile_id.clone())
                 .chain(p.offer.url_id.clone())
                 .collect();
             if tx.send(PrepareUploadDecisionV2::Accept(ids)).is_ok() {
-                return;
+                p.phase = if p.offer.url_id.is_some() {
+                    ReceivePhase::AwaitingBoth
+                } else {
+                    ReceivePhase::AwaitingProfile(None)
+                };
+                *pending = Some(p);
             }
         } else {
             let _ = tx.send(PrepareUploadDecisionV2::Decline);
         }
-        pending.take();
     }
 
     pub async fn next_event(&self) -> Result<TransferEvent, TransferError> {
@@ -109,9 +120,7 @@ impl TransferSession {
                     *pending = Some(Pending {
                         id: session_id,
                         offer,
-                        decision: Some(decision_tx),
-                        received_profile: false,
-                        received_url: None,
+                        phase: ReceivePhase::Offered(decision_tx),
                     });
                     return Ok(Some(event));
                 }
@@ -129,15 +138,22 @@ impl TransferSession {
             } => {
                 let is_url = {
                     let pending = self.pending.lock().unwrap();
-                    let Some(p) = pending
-                        .as_ref()
-                        .filter(|p| p.id == session_id && p.decision.is_none())
-                    else {
+                    let Some(p) = pending.as_ref().filter(|p| p.id == session_id) else {
                         return Ok(None);
                     };
-                    if file_id == p.offer.profile_id {
+                    if file_id == p.offer.profile_id
+                        && matches!(
+                            p.phase,
+                            ReceivePhase::AwaitingBoth | ReceivePhase::AwaitingProfile(_)
+                        )
+                    {
                         false
-                    } else if p.offer.url_id.as_ref() == Some(&file_id) {
+                    } else if p.offer.url_id.as_ref() == Some(&file_id)
+                        && matches!(
+                            p.phase,
+                            ReceivePhase::AwaitingBoth | ReceivePhase::AwaitingUrl
+                        )
+                    {
                         true
                     } else {
                         return Ok(None);
@@ -182,18 +198,24 @@ impl TransferSession {
                 let Some(p) = pending.as_mut().filter(|p| p.id == session_id) else {
                     return Ok(None);
                 };
-                if is_url {
-                    p.received_url = url;
-                } else {
-                    p.received_profile = true;
-                }
-                if p.received_profile && (p.offer.url_id.is_none() || p.received_url.is_some()) {
-                    let completed = pending.take().unwrap();
-                    return Ok(Some(TransferEvent::Received {
-                        name: completed.offer.name,
-                        url: completed.received_url,
-                    }));
-                }
+                let url = match (&mut p.phase, url) {
+                    (ReceivePhase::AwaitingBoth, url) => {
+                        p.phase = if url.is_some() {
+                            ReceivePhase::AwaitingProfile(url)
+                        } else {
+                            ReceivePhase::AwaitingUrl
+                        };
+                        return Ok(None);
+                    }
+                    (ReceivePhase::AwaitingProfile(saved_url), None) => saved_url.take(),
+                    (ReceivePhase::AwaitingUrl, Some(url)) => Some(url),
+                    _ => return Ok(None),
+                };
+                let completed = pending.take().unwrap();
+                return Ok(Some(TransferEvent::Received {
+                    name: completed.offer.name,
+                    url,
+                }));
             }
             ServerEventV2::SessionEnd { session_id, .. } => {
                 if self

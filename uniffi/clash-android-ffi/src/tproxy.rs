@@ -33,6 +33,11 @@ struct Session {
     tcp_dns_port: Option<u16>,
 }
 
+enum ListenerPhase {
+    Starting,
+    Ready,
+}
+
 // TPROXY preserves the original destination address. A regular DNS TCP
 // listener cannot accept that SYN, so bridge the stream into Clash's own
 // DNS server. It handles DNS framing, repeated queries and large replies.
@@ -165,7 +170,7 @@ async fn serve(config: Session) -> Result<()> {
                 }
             }
         }
-        let mut active = false;
+        let mut phase = ListenerPhase::Starting;
         loop {
             let (mut peer, _) = tokio::select! {
                 _ = core.await_stopped() => eyre::bail!("Core exited"),
@@ -185,7 +190,7 @@ async fn serve(config: Session) -> Result<()> {
                 continue;
             };
             match request {
-                b'A' if uid == 0 => active = true,
+                b'A' if uid == 0 => phase = ListenerPhase::Ready,
                 b'X' if uid == 0 => {
                     core.shutdown();
                     timeout(Duration::from_secs(5), core.await_stopped()).await?;
@@ -195,7 +200,10 @@ async fn serve(config: Session) -> Result<()> {
                 b'?' => {}
                 _ => continue,
             }
-            let state = if active { "READY" } else { "STARTING" };
+            let state = match phase {
+                ListenerPhase::Starting => "STARTING",
+                ListenerPhase::Ready => "READY",
+            };
             let reply = format!("{state} {}{backend_endpoint}\n", core.mixed_port());
             let _ = peer.write_all(reply.as_bytes()).await;
         }

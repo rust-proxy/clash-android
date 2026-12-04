@@ -50,7 +50,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -68,7 +67,6 @@ import com.ramcosta.composedestinations.annotation.Destination
 import com.ramcosta.composedestinations.annotation.RootGraph
 import com.ramcosta.composedestinations.navigation.DestinationsNavigator
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import rs.clash.android.R
 import rs.clash.android.viewmodel.AppFilterMode
@@ -96,9 +94,7 @@ fun AppSelectorScreen(
 		return
 	}
 	val context = LocalContext.current
-	val coroutineScope = rememberCoroutineScope()
-	var apps by remember { mutableStateOf<List<AppInfo>>(emptyList()) }
-	var isLoading by remember { mutableStateOf(true) }
+	var apps by remember { mutableStateOf<List<AppInfo>?>(null) }
 	var searchQuery by rememberSaveable { mutableStateOf("") }
 	var showSystemApps by rememberSaveable { mutableStateOf(false) }
 	var showModeDialog by rememberSaveable { mutableStateOf(false) }
@@ -115,34 +111,31 @@ fun AppSelectorScreen(
 
 	// Load apps when screen opens
 	LaunchedEffect(Unit) {
-		coroutineScope.launch {
+		apps =
 			withContext(Dispatchers.IO) {
 				val pm = context.packageManager
 				val installedApps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
-				apps =
-					installedApps
-						.filter { it.packageName != context.packageName } // Exclude self
-						.mapNotNull { appInfo ->
-							try {
-								val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
-								AppInfo(
-									packageName = appInfo.packageName,
-									appName = pm.getApplicationLabel(appInfo).toString(),
-									icon = pm.getApplicationIcon(appInfo),
-									isSystemApp = isSystem,
-								)
-							} catch (_: Exception) {
-								null
-							}
-						}.sortedBy { it.appName.lowercase() }
-				isLoading = false
+				installedApps
+					.filter { it.packageName != context.packageName } // Exclude self
+					.mapNotNull { appInfo ->
+						try {
+							val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+							AppInfo(
+								packageName = appInfo.packageName,
+								appName = pm.getApplicationLabel(appInfo).toString(),
+								icon = pm.getApplicationIcon(appInfo),
+								isSystemApp = isSystem,
+							)
+						} catch (_: Exception) {
+							null
+						}
+					}.sortedBy { it.appName.lowercase() }
 			}
-		}
 	}
 
 	// Filter apps based on search and system apps toggle
 	val filteredApps =
-		apps.filter { app ->
+		apps.orEmpty().filter { app ->
 			val matchesSearch =
 				searchQuery.isEmpty() ||
 					app.appName.contains(searchQuery, ignoreCase = true) ||
@@ -208,7 +201,7 @@ fun AppSelectorScreen(
 					}
 				}
 			}
-			if (isLoading) {
+			if (apps == null) {
 				item(key = "loading") {
 					Column(
 						modifier = Modifier.fillMaxWidth().padding(16.dp),

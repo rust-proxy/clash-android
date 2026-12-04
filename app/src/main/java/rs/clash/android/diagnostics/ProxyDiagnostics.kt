@@ -96,6 +96,29 @@ internal object ProxyDiagnostics {
 		}
 	}
 
+	private enum class Report(
+		val marker: String,
+		val kind: String,
+	) {
+		Native("reported-native", "proxy_native_crash"),
+		Panic("reported-panic", "proxy_rust_panic"),
+	}
+
+	private fun pendingReport(
+		dir: File,
+		panic: File,
+		exit: Exit?,
+		now: Long,
+	): Report? =
+		when {
+			File(dir, Report.Native.marker).exists() -> null
+			exit?.native == true -> Report.Native
+			!panic.isFile || File(dir, Report.Panic.marker).exists() -> null
+			// Allow the system exit record to arrive before reporting a standalone panic.
+			exit == null && now - panic.lastModified() < 5_000 -> null
+			else -> Report.Panic
+		}
+
 	private fun recoverRuns(context: Context) {
 		val now = System.currentTimeMillis()
 		val runs =
@@ -122,36 +145,37 @@ internal object ProxyDiagnostics {
 				if (!alive) dir.deleteRecursively()
 				continue
 			}
-			val native = exit?.native == true
-			val marker = File(dir, if (native) "reported-native" else "reported-panic")
-			if (remainingReports == 0 || marker.exists() || File(dir, "reported-native").exists()) continue
-			if (!native && !panic.isFile) continue
-			// Give a simultaneous fatal exit time to appear before classifying a panic on its own.
-			if (!native && exit == null && now - panic.lastModified() < 5_000) continue
+			if (remainingReports == 0) continue
+			val report = pendingReport(dir, panic, exit, now) ?: continue
+			val nativeExit = exit.takeIf { report == Report.Native }
 			val version = File(dir, "version").takeIf { it.isFile }?.readLines().orEmpty()
 			val location = panic.takeIf { it.isFile }?.readText()?.takeIf { it.matches(Regex("[a-zA-Z0-9_.-]{1,128}:[0-9]{1,10}")) }
-			val trace = if (native) exit.readTrace(dir) else null
+			val trace = nativeExit?.readTrace?.invoke(dir)
 			val keys =
 				CustomKeysAndValues
 					.Builder()
 					.putString("origin_process", "proxy")
-					.putString("kind", if (native) "proxy_native_crash" else "proxy_rust_panic")
+					.putString("kind", report.kind)
 					.putString("report_id", dir.name)
 					.putString("original_version", version.firstOrNull() ?: "unknown")
 					.putString("abi", version.getOrNull(1) ?: "unknown")
-					.putLong("occurred_at_ms", if (native) exit.time else panic.lastModified())
+					.putLong("occurred_at_ms", nativeExit?.time ?: panic.lastModified())
 					.putBoolean("shutdown_completed", File(dir, "stopped").exists())
 			location?.let { keys.putString("panic_location", it) }
-			if (native) keys.putInt("exit_status", exit.status)
+			nativeExit?.let { keys.putInt("exit_status", it.status) }
 			trace?.let {
 				keys.putInt("signal", it.signal)
 				keys.putInt("crashing_tid", it.threadId)
 				it.frames.forEachIndexed { n, frame -> keys.putString("native_frame_$n", frame) }
 			}
-			val error = if (native) ProxyNativeCrashException() else ProxyRustPanicException()
+			val error =
+				when (report) {
+					Report.Native -> ProxyNativeCrashException()
+					Report.Panic -> ProxyRustPanicException()
+				}
 			FirebaseCrashlytics.getInstance().recordException(error, keys.build())
 			remainingReports--
-			marker.createNewFile()
+			File(dir, report.marker).createNewFile()
 		}
 	}
 

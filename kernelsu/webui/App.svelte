@@ -7,24 +7,23 @@
 
   let view = $state("overview");
   let automatic = $state(true);
-  let busy = $state(false);
+  let request = $state("unmounted");
+  let busy = $derived(request === "reading" || request === "queued");
   let snapshot = $state(null);
   let status = $state("");
   let history = $state({});
   let generation = 0;
   let timer;
-  let mounted = false;
-  let pending = false;
 
   async function refresh() {
     clearTimeout(timer);
-    if (!mounted || document.hidden) return;
+    if (request === "unmounted" || document.hidden) return;
     if (busy) {
-      pending = true;
+      request = "queued";
       return;
     }
     const current = generation;
-    busy = true;
+    request = "reading";
     try {
       const result = await readSnapshot(view);
       if (current !== generation) return;
@@ -37,9 +36,10 @@
       snapshot = null;
       history = {};
     } finally {
-      busy = false;
-      if (pending) {
-        pending = false;
+      if (request === "unmounted") return;
+      const queued = request === "queued";
+      request = "idle";
+      if (queued) {
         refresh();
       } else if (current === generation && view === "overview" && automatic && window.ksu?.exec) {
         timer = setTimeout(refresh, snapshot?.length ? 2000 : 10000);
@@ -50,7 +50,7 @@
   function invalidate() {
     generation++;
     clearTimeout(timer);
-    pending = false;
+    if (request === "queued") request = "reading";
     history = {};
   }
 
@@ -74,7 +74,7 @@
   }
 
   onMount(() => {
-    mounted = true;
+    request = "idle";
     function visibilityChanged() {
       invalidate();
       if (!document.hidden && (snapshot === null || (view === "overview" && automatic))) refresh();
@@ -82,7 +82,7 @@
     document.addEventListener("visibilitychange", visibilityChanged);
     refresh();
     return () => {
-      mounted = false;
+      request = "unmounted";
       invalidate();
       document.removeEventListener("visibilitychange", visibilityChanged);
     };

@@ -38,19 +38,19 @@ import androidx.compose.ui.unit.dp
 import rs.clash.android.R
 import rs.clash.android.data.MemoryUsage
 import rs.clash.android.formatSize
+import rs.clash.android.service.VpnSessionState
 
 @Composable
 internal fun VpnStatusCard(
-	running: Boolean,
+	session: VpnSessionState,
 	rootMode: Boolean,
-	starting: Boolean,
 	onClick: () -> Unit,
 	modifier: Modifier = Modifier,
 ) {
 	val scheme = MaterialTheme.colorScheme
 	val container =
 		when {
-			running -> scheme.primary
+			session.running -> scheme.primary
 			scheme.surface.luminance() < 0.5f -> scheme.secondaryContainer
 			else -> scheme.inverseSurface
 		}
@@ -76,10 +76,10 @@ internal fun VpnStatusCard(
 				Text(
 					text =
 						stringResource(
-							when {
-								starting -> R.string.proxy_starting
-								running -> R.string.stat_vpn_running
-								else -> R.string.stat_vpn_stopped
+							when (session) {
+								is VpnSessionState.Starting -> R.string.proxy_starting
+								is VpnSessionState.Ready -> R.string.stat_vpn_running
+								VpnSessionState.Stopped -> R.string.stat_vpn_stopped
 							},
 						),
 					style = MaterialTheme.typography.headlineLarge,
@@ -87,7 +87,7 @@ internal fun VpnStatusCard(
 				)
 				Spacer(Modifier.height(8.dp))
 				Text(
-					text = stringResource(if (running) R.string.stat_vpn_hint_stop else R.string.stat_vpn_hint_start),
+					text = stringResource(if (session.running) R.string.stat_vpn_hint_stop else R.string.stat_vpn_hint_start),
 					style = MaterialTheme.typography.bodySmall,
 				)
 			}

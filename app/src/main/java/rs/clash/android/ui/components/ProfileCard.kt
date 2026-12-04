@@ -49,7 +49,7 @@ import androidx.compose.ui.unit.dp
 import rs.clash.android.R
 import rs.clash.android.formatSize
 import rs.clash.android.model.Profile
-import rs.clash.android.viewmodel.VerificationResult
+import rs.clash.android.viewmodel.Verification
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -129,6 +129,8 @@ fun ActiveProfileCard(
 	}
 }
 
+private enum class ProfileCardMenu { Actions, Rename }
+
 @Composable
 fun ProfileCard(
 	profile: Profile,
@@ -139,15 +141,14 @@ fun ProfileCard(
 	onUpdate: (() -> Unit)? = null,
 	modifier: Modifier = Modifier,
 ) {
-	val showMenu = remember { mutableStateOf(false) }
-	val showRenameDialog = remember { mutableStateOf(false) }
+	val menu = remember { mutableStateOf<ProfileCardMenu?>(null) }
 	val newName = remember { mutableStateOf(profile.name) }
 	val dateFormat = remember { SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()) }
 	
-	if (showRenameDialog.value) {
+	if (menu.value == ProfileCardMenu.Rename) {
 		AlertDialog(
 			onDismissRequest = {
-				showRenameDialog.value = false
+				menu.value = null
 				newName.value = profile.name
 			},
 			title = { Text(stringResource(R.string.profile_rename)) },
@@ -164,7 +165,7 @@ fun ProfileCard(
 					onClick = {
 						if (newName.value.isNotBlank()) {
 							onRename(newName.value)
-							showRenameDialog.value = false
+							menu.value = null
 						}
 					},
 				) {
@@ -174,7 +175,7 @@ fun ProfileCard(
 			dismissButton = {
 				TextButton(
 					onClick = {
-						showRenameDialog.value = false
+						menu.value = null
 						newName.value = profile.name
 					},
 				) {
@@ -236,7 +237,7 @@ fun ProfileCard(
 			}
 			
 			Box {
-				IconButton(onClick = { showMenu.value = true }) {
+				IconButton(onClick = { menu.value = ProfileCardMenu.Actions }) {
 					Icon(
 						Icons.Default.MoreVert,
 						contentDescription = "More options",
@@ -244,13 +245,13 @@ fun ProfileCard(
 				}
 				
 				DropdownMenu(
-					expanded = showMenu.value,
-					onDismissRequest = { showMenu.value = false },
+					expanded = menu.value == ProfileCardMenu.Actions,
+					onDismissRequest = { menu.value = null },
 				) {
 					DropdownMenuItem(
 						text = { Text(stringResource(R.string.lan_send)) },
 						onClick = {
-							showMenu.value = false
+							menu.value = null
 							onSend()
 						},
 						leadingIcon = {
@@ -262,7 +263,7 @@ fun ProfileCard(
 							text = { Text(stringResource(R.string.profile_set_active)) },
 							onClick = {
 								onActivate()
-								showMenu.value = false
+								menu.value = null
 							},
 							leadingIcon = {
 								Icon(Icons.Default.CheckCircle, contentDescription = null)
@@ -274,7 +275,7 @@ fun ProfileCard(
 							text = { Text(stringResource(R.string.profile_update_config)) },
 							onClick = {
 								onUpdate()
-								showMenu.value = false
+								menu.value = null
 							},
 							leadingIcon = {
 								Icon(Icons.Default.Refresh, contentDescription = null)
@@ -284,8 +285,8 @@ fun ProfileCard(
 					DropdownMenuItem(
 						text = { Text(stringResource(R.string.profile_rename)) },
 						onClick = {
-							showRenameDialog.value = true
-							showMenu.value = false
+							newName.value = profile.name
+							menu.value = ProfileCardMenu.Rename
 						},
 						leadingIcon = {
 							Icon(Icons.Default.Edit, contentDescription = null)
@@ -295,7 +296,7 @@ fun ProfileCard(
 						text = { Text(stringResource(R.string.profile_delete)) },
 						onClick = {
 							onDelete()
-							showMenu.value = false
+							menu.value = null
 						},
 						leadingIcon = {
 							Icon(
@@ -313,11 +314,11 @@ fun ProfileCard(
 
 @Composable
 fun VerificationResultCard(
-	result: VerificationResult,
+	result: Verification.Result,
 	onDismiss: () -> Unit,
 	modifier: Modifier = Modifier,
 ) {
-	val isValid = result.isValid
+	val isValid = result is Verification.Result.Valid
 	val scrollState = rememberScrollState()
 	
 	ElevatedCard(
@@ -368,10 +369,10 @@ fun VerificationResultCard(
 				Spacer(modifier = Modifier.height(4.dp))
 				Text(
 					text =
-						if (result.detail == null) {
-							stringResource(R.string.profile_not_found)
-						} else {
-							stringResource(if (isValid) R.string.profile_verify_valid else R.string.profile_verify_failed, result.detail)
+						when (result) {
+							Verification.Result.MissingProfile -> stringResource(R.string.profile_not_found)
+							is Verification.Result.Valid -> stringResource(R.string.profile_verify_valid, result.detail)
+							is Verification.Result.Invalid -> stringResource(R.string.profile_verify_failed, result.detail)
 						},
 					style = MaterialTheme.typography.bodySmall,
 					color =

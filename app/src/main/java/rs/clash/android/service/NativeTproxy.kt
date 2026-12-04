@@ -45,10 +45,11 @@ internal fun findTproxyCore(apks: List<String>): Pair<String, String> {
 internal data class NativeStatus(
 	val pid: Int,
 	val ownerUid: Int,
-	val ready: Boolean,
-	val mixedPort: Int,
+	val session: VpnSessionState,
 	val tcpDnsBackend: String?,
-)
+) {
+	val ready get() = session.coreReady
+}
 
 internal object TproxySocket {
 	const val PORT = 17893
@@ -74,11 +75,28 @@ internal object TproxySocket {
 			if (reply == "STOPPED") return null
 			val fields = reply.split(' ')
 			val (phase, port) = fields
-			check(phase == "STARTING" || phase == "READY")
-			return NativeStatus(peer.pid, peer.uid, phase == "READY", port.toInt(), fields.getOrNull(2))
+			val mixedPort = port.toInt().takeIf { it > 0 }
+			val session =
+				when (phase) {
+					"STARTING" -> VpnSessionState.Starting(mixedPort)
+					"READY" -> VpnSessionState.Ready(mixedPort)
+					else -> error("Unknown TPROXY state")
+				}
+			return NativeStatus(peer.pid, peer.uid, session, fields.getOrNull(2))
 		}
 	}
 }
+
+internal enum class TproxyAction(
+	val wire: String,
+) {
+	Start("start"),
+	Restart("restart"),
+	Stop("stop"),
+	Recover("recover"),
+}
+
+private enum class NativeRequest { Idle, Requested, Changing }
 
 /** The app holds a connection only while making a request. Closing the UI cannot stop the core. */
 internal class NativeTproxy(
@@ -95,7 +113,29 @@ internal class NativeTproxy(
 	private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 	private val control = File(context.noBackupFilesDir, "tproxy.sock").path
 	private val serial = Mutex()
-	private val snapshot = MutableStateFlow(VpnSessionState(running = prefs.getBoolean(REQUESTED, false)))
+	private val request: NativeRequest get() =
+		when {
+			!prefs.getBoolean(REQUESTED, false) -> NativeRequest.Idle
+			prefs.getBoolean(IN_FLIGHT, false) -> NativeRequest.Changing
+			else -> NativeRequest.Requested
+		}
+
+	private fun recordRequest(state: NativeRequest) {
+		val editor = prefs.edit().putBoolean(REQUESTED, state != NativeRequest.Idle)
+		if (state == NativeRequest.Changing) {
+			check(editor.putBoolean(IN_FLIGHT, true).commit())
+		} else {
+			editor.remove(IN_FLIGHT).apply()
+		}
+	}
+
+	private val snapshot =
+		MutableStateFlow<VpnSessionState>(
+			when (request) {
+				NativeRequest.Idle -> VpnSessionState.Stopped
+				NativeRequest.Changing, NativeRequest.Requested -> VpnSessionState.Starting()
+			},
+		)
 	val state = snapshot.asStateFlow()
 	private var observers = 0
 	private var monitor: Job? = null
@@ -106,23 +146,19 @@ internal class NativeTproxy(
 			scope.launch {
 				var recover = true
 				while (isActive) {
-					if (prefs.getBoolean(MODE_KEY, false) || prefs.getBoolean(REQUESTED, false)) {
+					if (prefs.getBoolean(MODE_KEY, false) || request != NativeRequest.Idle) {
 						serial.withLock {
 							try {
 								var status = query()
 								report(status)
-								if (status?.ready == true && !prefs.getBoolean(IN_FLIGHT, false)) {
+								if (status?.ready == true && request != NativeRequest.Changing) {
 									recover = true
-								} else if (recover && prefs.getBoolean(REQUESTED, false)) {
+								} else if (recover && request != NativeRequest.Idle) {
 									// Reconcile interrupted rule transactions once per attach or lost core.
 									recover = false
-									withContext(Dispatchers.IO) { manage("recover", JSONObject()) }
+									withContext(Dispatchers.IO) { manage(TproxyAction.Recover, JSONObject()) }
 									status = query()
-									prefs
-										.edit()
-										.putBoolean(REQUESTED, status != null)
-										.remove(IN_FLIGHT)
-										.apply()
+									recordRequest(if (status == null) NativeRequest.Idle else NativeRequest.Requested)
 									report(status)
 								}
 							} catch (e: CancellationException) {
@@ -144,34 +180,24 @@ internal class NativeTproxy(
 	private suspend fun query() = withContext(Dispatchers.IO) { TproxySocket.request(control, Process.myUid()) }
 
 	private fun report(status: NativeStatus?) {
-		snapshot.value = if (status == null) VpnSessionState() else VpnSessionState(true, status.mixedPort.takeIf { it > 0 }, status.ready)
+		snapshot.value = status?.session ?: VpnSessionState.Stopped
 	}
 
 	suspend fun change(
-		action: String,
+		action: TproxyAction,
 		config: JSONObject = JSONObject(),
 	) = serial.withLock {
 		try {
-			if (action != "stop") {
-				snapshot.value = VpnSessionState(running = true)
+			if (action != TproxyAction.Stop) {
+				snapshot.value = VpnSessionState.Starting()
 			}
 			withContext(Dispatchers.IO) {
-				check(
-					prefs
-						.edit()
-						.putBoolean(REQUESTED, true)
-						.putBoolean(IN_FLIGHT, true)
-						.commit(),
-				)
+				recordRequest(NativeRequest.Changing)
 				manage(action, config)
 			}
 			val status = query()
-			check(if (action == "stop") status == null else status?.ready == true)
-			prefs
-				.edit()
-				.putBoolean(REQUESTED, status != null)
-				.remove(IN_FLIGHT)
-				.apply()
+			check(if (action == TproxyAction.Stop) status == null else status?.ready == true)
+			recordRequest(if (status == null) NativeRequest.Idle else NativeRequest.Requested)
 			report(status)
 		} catch (e: CancellationException) {
 			throw e
@@ -183,7 +209,7 @@ internal class NativeTproxy(
 	}
 
 	fun enqueue(
-		action: String,
+		action: TproxyAction,
 		config: JSONObject = JSONObject(),
 	) {
 		scope.launch {
@@ -198,7 +224,7 @@ internal class NativeTproxy(
 	}
 
 	private fun manage(
-		action: String,
+		action: TproxyAction,
 		config: JSONObject,
 	) {
 		val info = context.applicationInfo
@@ -217,7 +243,7 @@ internal class NativeTproxy(
 				"/system/bin",
 				"--nice-name=clash-tproxy-control",
 				TproxyManager::class.java.name,
-				action,
+				action.wire,
 				uid.toString(),
 				abi,
 				library,
@@ -226,7 +252,7 @@ internal class NativeTproxy(
 		val command = "export CLASSPATH=${quote(apks.joinToString(":"))}; exec " + args.joinToString(" ", transform = ::quote)
 		val profile = File(context.noBackupFilesDir, "tproxy-profile.yaml")
 		try {
-			if (action == "start" || action == "restart") {
+			if (action == TproxyAction.Start || action == TproxyAction.Restart) {
 				prepareSession(config, profile, uid)
 			}
 			val process = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()

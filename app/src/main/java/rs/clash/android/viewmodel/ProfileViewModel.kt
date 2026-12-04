@@ -14,6 +14,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
@@ -28,24 +29,46 @@ import uniffi.clash_android_ffi.DownloadProgress
 import uniffi.clash_android_ffi.DownloadProgressCallback
 import uniffi.clash_android_ffi.EyreException
 import uniffi.clash_android_ffi.SubscriptionUpdate
-import uniffi.clash_android_ffi.downloadFileWithProgress
 import uniffi.clash_android_ffi.formatEyreError
 import uniffi.clash_android_ffi.updateSubscription
 import uniffi.clash_android_ffi.verifyConfig
 import java.io.File
-import java.io.FileOutputStream
-import java.io.InputStream
 
-data class FileInfo(
-	val name: String,
-	val uri: Uri,
-	val size: Long = 0,
-)
+internal sealed interface ProfileDownload {
+	data object Idle : ProfileDownload
 
-data class VerificationResult(
-	val isValid: Boolean,
-	val detail: String?,
-)
+	class Running : ProfileDownload {
+		var progress by mutableStateOf<DownloadProgress?>(null)
+	}
+
+	data class Succeeded(
+		val profileId: String?,
+	) : ProfileDownload
+
+	data object Failed : ProfileDownload
+}
+
+private class InvalidProfile(
+	message: String,
+) : Exception(message)
+
+sealed interface Verification {
+	data object Idle : Verification
+
+	data object Checking : Verification
+
+	sealed interface Result : Verification {
+		data object MissingProfile : Result
+
+		data class Valid(
+			val detail: String,
+		) : Result
+
+		data class Invalid(
+			val detail: String,
+		) : Result
+	}
+}
 
 class ProfileViewModel(
 	application: Application,
@@ -59,19 +82,9 @@ class ProfileViewModel(
 	val vpnSession = AppData.vpn.session
 
 	private val prefs = Global.application.getSharedPreferences("file_prefs", Context.MODE_PRIVATE)
-	var selectedFile by mutableStateOf<FileInfo?>(null)
-		private set
-
-	var isImporting by mutableStateOf(false)
-		private set
-
-	var savedFilePath by mutableStateOf<String?>(null)
-		private set
-
-	var isVerifying by mutableStateOf(false)
-		private set
-
-	var verificationResult by mutableStateOf<VerificationResult?>(null)
+	private var savedFilePath: String? = null
+	private var verifyJob: Job? = null
+	var verification by mutableStateOf<Verification>(Verification.Idle)
 		private set
 
 	// Multiple profiles support
@@ -83,8 +96,7 @@ class ProfileViewModel(
 		offeredName: String,
 		url: String?,
 	): String {
-		// Keep the sender's name out of filesystem paths. Existing local and subscription
-		// imports use filesDir/<display name>, so reserve a separate directory for LAN copies.
+		// The sender controls the display name. Give every received file a private path.
 		val directory = File(getApplication<Application>().filesDir, "received-profiles")
 		check(directory.isDirectory || directory.mkdir())
 		val file = File.createTempFile("profile-", ".yaml", directory)
@@ -104,18 +116,8 @@ class ProfileViewModel(
 					fileSize = file.length(),
 					type = if (url == null) ProfileType.LOCAL else ProfileType.REMOTE,
 					url = url,
-					isActive =
-						profiles.isEmpty() && savedFilePath == null,
 				)
-			saveProfiles(
-				activePath = profile.filePath.takeIf { profile.isActive },
-				list = profiles + profile,
-			)
-			profiles.add(profile)
-			if (profile.isActive) {
-				activeProfile = profile
-				savedFilePath = profile.filePath
-			}
+			addProfile(profile, activateFirst = savedFilePath == null)
 			imported = true
 			return name
 		} finally {
@@ -123,38 +125,18 @@ class ProfileViewModel(
 		}
 	}
 
-	var activeProfile by mutableStateOf<Profile?>(null)
-		private set
+	val activeProfile: Profile? get() = profiles.firstOrNull { it.isActive }
 
-	fun selectFile(
+	fun displayName(
 		context: Context,
 		uri: Uri,
-	) {
-		val cursor = context.contentResolver.query(uri, null, null, null, null)
-		var fileName = "config.yaml"
-		var fileSize = 0L
+	): String =
+		context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+			val column = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+			if (column >= 0 && it.moveToFirst()) it.getString(column) else null
+		} ?: "config.yaml"
 
-		cursor?.use {
-			if (it.moveToFirst()) {
-				val nameIndex = it.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-				val sizeIndex = it.getColumnIndex(OpenableColumns.SIZE)
-				if (nameIndex != -1) {
-					fileName = it.getString(nameIndex)
-				}
-				if (sizeIndex != -1) {
-					fileSize = it.getLong(sizeIndex)
-				}
-			}
-		}
-
-		selectedFile = FileInfo(fileName, uri, fileSize)
-	}
-
-	fun clearSelection() {
-		selectedFile = null
-	}
-
-	fun loadSavedFilePath() {
+	init {
 		savedFilePath = prefs.getString("profile_path", null)
 		// Load profiles list
 		loadProfiles()
@@ -172,93 +154,61 @@ class ProfileViewModel(
 			}
 		profiles.clear()
 		profiles.addAll(loaded)
-		activeProfile = loaded.firstOrNull { it.isActive }
 	}
 
 	private fun saveProfiles(
-		activePath: String? = null,
+		activePath: String? = savedFilePath,
 		list: List<Profile> = profiles,
 	) {
 		prefs.edit {
 			putString("profiles_list", ProfileListJson.encode(list))
-			if (activePath != null) putString("profile_path", activePath)
+			putString("profile_path", activePath)
+		}
+		savedFilePath = activePath
+	}
+
+	private fun addProfile(
+		profile: Profile,
+		activateFirst: Boolean = true,
+	) {
+		val entry = profile.copy(isActive = profiles.isEmpty() && activateFirst)
+		val activePath = if (entry.isActive) entry.filePath else savedFilePath
+		saveProfiles(activePath, profiles + entry)
+		profiles.add(entry)
+	}
+
+	private inline fun <T> withNewProfileFile(
+		context: Context,
+		block: (File) -> T,
+	): T {
+		val file = File.createTempFile("profile-", ".yaml", context.filesDir)
+		try {
+			return block(file)
+		} catch (failure: Throwable) {
+			file.delete()
+			throw failure
 		}
 	}
 
 	fun saveFileToAppDirectory(
 		context: Context,
 		uri: Uri,
-		profileName: String? = null,
-	): String? {
-		isImporting = true
-		return try {
-			val inputStream: InputStream? = context.contentResolver.openInputStream(uri)
-			val rawName =
-				profileName ?: selectedFile?.name?.substringBeforeLast('.') ?: "profile_${System.currentTimeMillis()}"
-			// The name comes straight from the import dialog, so it has to be sanitised:
-			// without this a name like `../../shared_prefs/settings.xml` would create (and
-			// truncate) a file outside the app's files directory.
-			val fileName = sanitizeProfileFileName(rawName)
-			
-			// Create unique file name
-			val file = File(context.filesDir, fileName)
-			if (file.exists()) {
-				file.delete()
+		profileName: String,
+	): String? =
+		try {
+			withNewProfileFile(context) { file ->
+				val size =
+					checkNotNull(context.contentResolver.openInputStream(uri)).use { input ->
+						file.outputStream().use { output -> input.copyTo(output) }
+					}
+				addProfile(Profile(name = sanitizeProfileFileName(profileName), filePath = file.path, fileSize = size))
+				SnackbarController.showMessage(context.getString(R.string.profile_import_success))
+				file.path
 			}
-			file.createNewFile()
-			
-			var fileSize = 0L
-			inputStream?.use { input ->
-				FileOutputStream(file).use { output ->
-					fileSize = input.copyTo(output)
-				}
-			}
-
-			savedFilePath = file.absolutePath
-
-			// Add to profiles list
-			val isFirstProfile = profiles.isEmpty()
-			val newProfile =
-				Profile(
-					name = fileName,
-					filePath = file.absolutePath,
-					fileSize = fileSize,
-					isActive = isFirstProfile, // Only first profile becomes active
-				)
-			
-			profiles.add(newProfile)
-			
-			// If this is the first profile, set it as active
-			if (isFirstProfile) {
-				activeProfile = newProfile
-				// Update SharedPreferences for active profile
-				prefs.edit {
-					putString("profile_path", file.absolutePath)
-				}
-			}
-			
-			saveProfiles()
-
-			SnackbarController.showMessage(
-				getApplication<Application>().getString(R.string.profile_import_success),
-			)
-			file.absolutePath
-		} catch (e: EyreException) {
-			SnackbarController.showMessage(
-				getApplication<Application>()
-					.getString(R.string.profile_import_failed, formatEyreError(e)),
-			)
-			null
 		} catch (e: Exception) {
-			val errorMessage = e.message ?: e.toString()
-			SnackbarController.showMessage(
-				getApplication<Application>().getString(R.string.profile_import_failed, errorMessage),
-			)
+			SnackbarController.showMessage(context.getString(R.string.profile_import_failed, e.message ?: e.toString()))
 			null
-		} finally {
-			isImporting = false
 		}
-	}
 
 	/**
 	 * Turns an arbitrary user supplied profile name into a plain file name inside the
@@ -291,8 +241,7 @@ class ProfileViewModel(
 			val active = entry.id == selected.id
 			if (entry.isActive != active) profiles[index] = entry.copy(isActive = active)
 		}
-		activeProfile = profiles.first { it.id == selected.id }
-		savedFilePath = selected.filePath
+		clearVerificationResult()
 		saveProfiles(activePath = selected.filePath)
 
 		viewModelScope.launch {
@@ -305,25 +254,18 @@ class ProfileViewModel(
 		context: Context,
 		profile: Profile,
 	) {
-		val file = File(profile.filePath)
-		if (file.exists()) {
-			file.delete()
-		}
-		
-		profiles.removeAll { it.id == profile.id }
-		
-		// If deleted profile was active, activate the first remaining profile
-		if (profile.isActive && profiles.isNotEmpty()) {
-			activateProfile(context, profiles[0])
-		} else if (profiles.isEmpty()) {
-			activeProfile = null
-			savedFilePath = null
-			prefs.edit {
-				remove("profile_path")
+		val removed = profiles.firstOrNull { it.id == profile.id } ?: return
+		profiles.remove(removed)
+		when {
+			profiles.isEmpty() -> {
+				clearVerificationResult()
+				saveProfiles(activePath = null)
 			}
+			removed.isActive -> activateProfile(context, profiles.first())
+			else -> saveProfiles()
 		}
-		
-		saveProfiles()
+		// Legacy imports can share a path. Only the last entry owns deletion.
+		if (profiles.none { it.filePath == removed.filePath }) File(removed.filePath).delete()
 		SnackbarController.showMessage(
 			getApplication<Application>().getString(R.string.profile_deleted, profile.name),
 		)
@@ -337,9 +279,6 @@ class ProfileViewModel(
 		val index = profiles.indexOfFirst { it.id == profile.id }
 		if (index >= 0) {
 			profiles[index] = profiles[index].copy(name = newName)
-			if (profiles[index].isActive) {
-				activeProfile = profiles[index]
-			}
 			saveProfiles()
 			SnackbarController.showMessage(
 				getApplication<Application>().getString(R.string.profile_renamed),
@@ -347,54 +286,78 @@ class ProfileViewModel(
 		}
 	}
 
-	fun verify(path: String): Pair<Boolean, String> =
-		try {
-			true to verifyConfig(path)
-		} catch (e: EyreException) {
-			false to formatEyreError(e)
-		}
-
 	fun verifyCurrentConfig() {
+		if (verification == Verification.Checking) return
 		val path = activeProfile?.filePath ?: savedFilePath
-		isVerifying = true
-		try {
-			verificationResult =
-				if (path == null) {
-					VerificationResult(false, null)
-				} else {
-					val (isValid, detail) = verify(path)
-					VerificationResult(isValid, detail)
-				}
-		} catch (e: Exception) {
-			verificationResult = VerificationResult(false, e.message ?: e.toString())
-		} finally {
-			isVerifying = false
-		}
+		verification = Verification.Checking
+		verifyJob =
+			viewModelScope.launch {
+				val result =
+					try {
+						if (path == null) {
+							Verification.Result.MissingProfile
+						} else {
+							Verification.Result.Valid(withContext(Dispatchers.IO) { verifyConfig(path) })
+						}
+					} catch (e: CancellationException) {
+						throw e
+					} catch (e: EyreException) {
+						Verification.Result.Invalid(formatEyreError(e))
+					} catch (e: Exception) {
+						Verification.Result.Invalid(e.message ?: e.toString())
+					}
+				verification = result
+			}
 	}
 
 	fun clearVerificationResult() {
-		verificationResult = null
+		verifyJob?.cancel()
+		verification = Verification.Idle
 	}
 
-	// Remote profile download
-	var isDownloading by mutableStateOf(false)
+	internal var download by mutableStateOf<ProfileDownload>(ProfileDownload.Idle)
 		private set
 
-	// Download progress state
-	var downloadProgress by mutableStateOf<DownloadProgress?>(null)
-		private set
+	fun acknowledgeDownload() {
+		if (download !is ProfileDownload.Running) download = ProfileDownload.Idle
+	}
 
-	private fun launchDownload(download: suspend () -> Unit) {
+	private fun launchDownload(
+		profileId: String?,
+		failureMessage: Int,
+		block: suspend (DownloadProgressCallback) -> String,
+	) {
+		if (download is ProfileDownload.Running) return
+		val operation = ProfileDownload.Running()
+		download = operation
 		viewModelScope.launch {
 			activeDownloads++
-			isDownloading = true
-			downloadProgress = null
 			try {
-				download()
+				val callback =
+					object : DownloadProgressCallback {
+						override fun onProgress(progress: DownloadProgress) {
+							viewModelScope.launch(Dispatchers.Main.immediate) {
+								if (download === operation) operation.progress = progress
+							}
+						}
+					}
+				val message = block(callback)
+				download = ProfileDownload.Succeeded(profileId)
+				SnackbarController.showMessage(message)
+			} catch (e: CancellationException) {
+				download = ProfileDownload.Idle
+				throw e
+			} catch (e: Exception) {
+				download = ProfileDownload.Failed
+				val message =
+					when (e) {
+						is InvalidProfile -> e.message.orEmpty()
+						is EyreException -> getApplication<Application>().getString(failureMessage, formatEyreError(e))
+						else -> getApplication<Application>().getString(failureMessage, e.message ?: e.toString())
+					}
+				SnackbarController.showMessage(message)
 			} finally {
 				activeDownloads--
-				isDownloading = false
-				downloadProgress = null
 			}
 		}
 	}
@@ -407,107 +370,29 @@ class ProfileViewModel(
 		userAgent: String? = null,
 		proxyUrl: String? = null,
 	) {
-		launchDownload {
-			try {
-				// Create unique file name based on profile name
-				val fileName = profileName.replace(Regex("[^a-zA-Z0-9\\u4e00-\\u9fa5_-]"), "_")
-				val file = File(context.filesDir, fileName)
-				
-				// Auto-detect proxy if VPN is running and user didn't specify one
-				val effectiveProxyUrl =
-					proxyUrl ?: vpnSession.value.localProxyUrl
-				
-				// Progress callback - update on main thread
-				val progressCallback =
-					object : DownloadProgressCallback {
-						override fun onProgress(progress: DownloadProgress) {
-							Log.d("ProfileViewModel", "Download progress: ${progress.downloaded}/${progress.total}")
-							viewModelScope.launch(Dispatchers.Main) {
-								downloadProgress = progress
-								Log.d("ProfileViewModel", "Progress updated on main thread")
-							}
-						}
+		launchDownload(null, R.string.profile_remote_add_failed) { progress ->
+			withNewProfileFile(context) { file ->
+				val result = updateSubscription(url, file.path, userAgent, proxyUrl ?: vpnSession.value.localProxyUrl, progress)
+				val size =
+					when (result) {
+						is SubscriptionUpdate.Updated -> result.fileSize.toLong()
+						is SubscriptionUpdate.InvalidConfig -> throw InvalidProfile(context.getString(R.string.profile_remote_verify_failed_removed))
 					}
-				
-				// Download config from URL using Rust FFI
-				withContext(Dispatchers.IO) {
-					val result =
-						downloadFileWithProgress(
-							url,
-							file.absolutePath,
-							userAgent,
-							effectiveProxyUrl,
-							progressCallback,
-						)
-					
-					if (!result.success) {
-						SnackbarController.showMessage(
-							getApplication<Application>().getString(
-								R.string.profile_remote_add_failed,
-								result.errorMessage
-									?: getApplication<Application>().getString(R.string.profile_unknown_error),
-							),
-						)
-
-						return@withContext
-					}
-					
-					// Verify the downloaded config
-					val (isValid, _) = verify(file.absolutePath)
-					if (!isValid) {
-						file.delete()
-						SnackbarController.showMessage(
-							getApplication<Application>().getString(R.string.profile_remote_verify_failed_removed),
-						)
-						return@withContext
-					}
-					
-					withContext(Dispatchers.Main) {
-						// Add to profiles list
-						val isFirstProfile = profiles.isEmpty()
-						val newProfile =
-							Profile(
-								name = profileName,
-								filePath = file.absolutePath,
-								fileSize = result.fileSize.toLong(),
-								isActive = isFirstProfile,
-								type = ProfileType.REMOTE,
-								url = url,
-								lastUpdated = System.currentTimeMillis(),
-								autoUpdate = autoUpdate,
-								userAgent = userAgent,
-								proxyUrl = proxyUrl,
-							)
-						profiles.add(newProfile)
-						
-						// If this is the first profile, set it as active
-						if (isFirstProfile) {
-							activeProfile = newProfile
-							// Update SharedPreferences for active profile
-							prefs.edit {
-								putString("profile_path", file.absolutePath)
-							}
-						}
-						
-						saveProfiles()
-						SnackbarController.showMessage(
-							getApplication<Application>().getString(R.string.profile_remote_added),
-						)
-					}
-				}
-			} catch (e: EyreException) {
-				SnackbarController.showMessage(
-					getApplication<Application>()
-						.getString(R.string.profile_remote_add_failed, formatEyreError(e)),
-				)
-			} catch (e: Exception) {
-				SnackbarController.showMessage(
-					getApplication<Application>().getString(
-						R.string.profile_remote_add_failed,
-						e.message ?: e.toString(),
+				addProfile(
+					Profile(
+						name = profileName,
+						filePath = file.path,
+						fileSize = size,
+						type = ProfileType.REMOTE,
+						url = url,
+						lastUpdated = System.currentTimeMillis(),
+						autoUpdate = autoUpdate,
+						userAgent = userAgent,
+						proxyUrl = proxyUrl,
 					),
 				)
 			}
+			context.getString(R.string.profile_remote_added)
 		}
 	}
 
@@ -518,86 +403,29 @@ class ProfileViewModel(
 		proxyUrl: String? = null,
 	) {
 		if (profile.type != ProfileType.REMOTE || profile.url == null) {
-			SnackbarController.showMessage(
-				getApplication<Application>().getString(R.string.profile_update_remote_only),
-			)
+			SnackbarController.showMessage(context.getString(R.string.profile_update_remote_only))
 			return
 		}
-		
-		launchDownload {
-			try {
-				withContext(Dispatchers.IO) {
-					// Use provided parameters or fall back to profile's stored values
-					val effectiveUserAgent = userAgent ?: profile.userAgent
-					val effectiveProxyUrl =
-						proxyUrl
-							?: profile.proxyUrl
-							?: vpnSession.value.localProxyUrl
-					
-					// Progress callback - update on main thread
-					val progressCallback =
-						object : DownloadProgressCallback {
-							override fun onProgress(progress: DownloadProgress) {
-								viewModelScope.launch(Dispatchers.Main) {
-									downloadProgress = progress
-								}
-							}
-						}
-					
-					val result =
-						updateSubscription(
-							profile.url,
-							profile.filePath,
-							effectiveUserAgent,
-							effectiveProxyUrl,
-							progressCallback,
-						)
-					val fileSize =
-						when (result) {
-							is SubscriptionUpdate.Updated -> result.fileSize.toLong()
-							is SubscriptionUpdate.InvalidConfig -> {
-								SnackbarController.showMessage(
-									getApplication<Application>().getString(R.string.profile_remote_verify_failed, result.detail),
-								)
-								return@withContext
-							}
-						}
-
-					withContext(Dispatchers.Main) {
-						// Update profile
-						val index = profiles.indexOfFirst { it.id == profile.id }
-						if (index >= 0) {
-							profiles[index] =
-								profiles[index].copy(
-									fileSize = fileSize,
-									lastUpdated = System.currentTimeMillis(),
-								)
-							if (profiles[index].isActive) {
-								activeProfile = profiles[index]
-							}
-							saveProfiles()
-						}
-						
-						SnackbarController.showMessage(
-							getApplication<Application>().getString(R.string.profile_config_updated),
-						)
-					}
+		launchDownload(profile.id, R.string.profile_remote_update_failed) { progress ->
+			val result =
+				updateSubscription(
+					profile.url,
+					profile.filePath,
+					userAgent ?: profile.userAgent,
+					proxyUrl ?: profile.proxyUrl ?: vpnSession.value.localProxyUrl,
+					progress,
+				)
+			val size =
+				when (result) {
+					is SubscriptionUpdate.Updated -> result.fileSize.toLong()
+					is SubscriptionUpdate.InvalidConfig -> throw InvalidProfile(context.getString(R.string.profile_remote_verify_failed, result.detail))
 				}
-			} catch (e: EyreException) {
-				SnackbarController.showMessage(
-					getApplication<Application>()
-						.getString(R.string.profile_remote_update_failed, formatEyreError(e)),
-				)
-			} catch (e: CancellationException) {
-				throw e
-			} catch (e: Exception) {
-				SnackbarController.showMessage(
-					getApplication<Application>().getString(
-						R.string.profile_remote_update_failed,
-						e.message ?: e.toString(),
-					),
-				)
+			val index = profiles.indexOfFirst { it.id == profile.id }
+			if (index >= 0) {
+				profiles[index] = profiles[index].copy(fileSize = size, lastUpdated = System.currentTimeMillis())
+				saveProfiles()
 			}
+			context.getString(R.string.profile_config_updated)
 		}
 	}
 }

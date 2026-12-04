@@ -21,11 +21,15 @@ internal enum class Probe(
 	FAKE_IPV6(R.string.fake_ipv6),
 }
 
-internal data class Result(
-	val passed: Boolean,
-	val elapsed: Long,
-	val detail: String,
-)
+internal sealed interface ProbeStatus {
+	data object Running : ProbeStatus
+
+	data class Complete(
+		val passed: Boolean,
+		val elapsed: Long,
+		val detail: String,
+	) : ProbeStatus
+}
 
 internal class ProbeViewModel(
 	application: Application,
@@ -34,9 +38,8 @@ internal class ProbeViewModel(
 	var port by mutableStateOf("39007")
 	var domain by mutableStateOf("example.com")
 	var fakeIpRange6 by mutableStateOf("fdfe:dcba:9876::1/64")
-	val results = mutableStateMapOf<Probe, Result>()
-	var running by mutableStateOf(false)
-		private set
+	val results = mutableStateMapOf<Probe, ProbeStatus>()
+	val running get() = ProbeStatus.Running in results.values
 
 	fun run() {
 		if (running) return
@@ -45,8 +48,7 @@ internal class ProbeViewModel(
 		val dnsName = domain.trim()
 		val prefix = fakeIpRange6.trim()
 		val context = getApplication<Application>()
-		results.clear()
-		running = true
+		for (probe in Probe.entries) results[probe] = ProbeStatus.Running
 		for (probe in Probe.entries) {
 			viewModelScope.launch {
 				val start = SystemClock.elapsedRealtime()
@@ -74,8 +76,7 @@ internal class ProbeViewModel(
 						val cause = e.cause ?: e
 						cause.localizedMessage ?: cause.javaClass.simpleName
 					}
-				results[probe] = Result(passed, SystemClock.elapsedRealtime() - start, detail)
-				if (results.size == Probe.entries.size) running = false
+				results[probe] = ProbeStatus.Complete(passed, SystemClock.elapsedRealtime() - start, detail)
 			}
 		}
 	}

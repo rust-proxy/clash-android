@@ -132,14 +132,16 @@ private fun ProbeScreen(model: ProbeViewModel = viewModel()) {
 				Card(Modifier.fillMaxWidth()) {
 					Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
 						Text(stringResource(probe.title), style = MaterialTheme.typography.titleMedium)
-						if (result == null) {
-							Text(stringResource(if (model.running) R.string.running else R.string.pending))
-						} else {
-							Text(
-								stringResource(if (result.passed) R.string.passed else R.string.failed, result.elapsed),
-								color = if (result.passed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-							)
-							Text(result.detail)
+						when (result) {
+							null -> Text(stringResource(R.string.pending))
+							ProbeStatus.Running -> Text(stringResource(R.string.running))
+							is ProbeStatus.Complete -> {
+								Text(
+									stringResource(if (result.passed) R.string.passed else R.string.failed, result.elapsed),
+									color = if (result.passed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+								)
+								Text(result.detail)
+							}
 						}
 					}
 				}

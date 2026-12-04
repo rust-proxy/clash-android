@@ -28,6 +28,8 @@ import java.io.File
 internal sealed interface UpdateStatus {
 	data object Idle : UpdateStatus
 
+	data object Restoring : UpdateStatus
+
 	data object Checking : UpdateStatus
 
 	data object Current : UpdateStatus
@@ -50,6 +52,14 @@ internal sealed interface UpdateStatus {
 	) : UpdateStatus
 }
 
+private val UpdateStatus.canCheckOnOpen get() =
+	when (this) {
+		UpdateStatus.Idle, UpdateStatus.Current, is UpdateStatus.Available, is UpdateStatus.Failed -> true
+		UpdateStatus.Restoring, UpdateStatus.Checking, is UpdateStatus.Downloading, is UpdateStatus.Ready -> false
+	}
+
+private enum class UpdatePrompt { Hidden, ShowIfAvailable, Visible }
+
 internal class AppUpdateViewModel(
 	application: Application,
 	private val savedState: SavedStateHandle,
@@ -57,7 +67,6 @@ internal class AppUpdateViewModel(
 	private val prefs = application.getSharedPreferences("app-updates", 0)
 	private val github = GitHubUpdates(application)
 	private var job: Job? = null
-	private var promptWhenAvailable = false
 	var channel by mutableStateOf(
 		UpdateChannel.entries.firstOrNull { it.id == prefs.getString("channel", null) }
 			?: if (BuildConfig.TESTING_CHANNEL) UpdateChannel.TESTING else UpdateChannel.STABLE,
@@ -65,13 +74,14 @@ internal class AppUpdateViewModel(
 		private set
 	var status by mutableStateOf<UpdateStatus>(UpdateStatus.Idle)
 		private set
-	var visible by mutableStateOf(savedState["visible"] ?: false)
-		private set
+	private var prompt by mutableStateOf(if (savedState.get<Boolean>("visible") == true) UpdatePrompt.Visible else UpdatePrompt.Hidden)
+	val visible get() = prompt == UpdatePrompt.Visible
 
 	init {
 		// Android may recreate the activity/process while the user grants installation access.
 		val saved = savedState.get<String>("verified")
 		if (saved != null) {
+			status = UpdateStatus.Restoring
 			runOperation(R.string.update_invalid) {
 				val update =
 					selectUpdate(saved, channel, application.packageName, BuildConfig.VERSION_CODE.toLong(), Build.SUPPORTED_ABIS.toList())
@@ -88,27 +98,25 @@ internal class AppUpdateViewModel(
 	}
 
 	fun onForeground() {
-		if (visible || job?.isActive == true || status is UpdateStatus.Ready) return
+		if (visible || !status.canCheckOnOpen) return
 		val elapsed = System.currentTimeMillis() - prefs.getLong("last-${channel.id}", 0)
 		if (elapsed in 0 until 4 * 60 * 60 * 1000L) return
-		promptWhenAvailable = true
+		prompt = UpdatePrompt.ShowIfAvailable
 		check()
 	}
 
 	fun open() {
-		promptWhenAvailable = false
 		show(true)
-		if (job?.isActive != true && status !is UpdateStatus.Ready) check()
+		if (status.canCheckOnOpen) check()
 	}
 
 	fun dismiss() {
-		promptWhenAvailable = false
 		show(false)
 	}
 
 	private fun show(value: Boolean) {
 		savedState["visible"] = value
-		visible = value
+		prompt = if (value) UpdatePrompt.Visible else UpdatePrompt.Hidden
 	}
 
 	fun selectChannel(value: UpdateChannel) {
@@ -126,8 +134,7 @@ internal class AppUpdateViewModel(
 		runOperation(R.string.update_check_failed) {
 			val update = github.check(selected)
 			status = if (update == null) UpdateStatus.Current else UpdateStatus.Available(update)
-			if (update != null && promptWhenAvailable) show(true)
-			promptWhenAvailable = false
+			if (prompt == UpdatePrompt.ShowIfAvailable) show(update != null)
 		}
 	}
 
@@ -161,6 +168,7 @@ internal class AppUpdateViewModel(
 							is UnsupportedAbi -> R.string.update_no_abi
 							else -> failureMessage
 						}
+					if (prompt == UpdatePrompt.ShowIfAvailable) show(false)
 					status = UpdateStatus.Failed(message)
 				}
 			}

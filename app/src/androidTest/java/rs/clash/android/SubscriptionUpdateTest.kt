@@ -1,11 +1,15 @@
 package rs.clash.android
 
+import android.net.Uri
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -14,6 +18,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
+import rs.clash.android.viewmodel.ProfileDownload
+import rs.clash.android.viewmodel.ProfileViewModel
 import uniffi.clash_android_ffi.EyreException
 import uniffi.clash_android_ffi.SubscriptionUpdate
 import uniffi.clash_android_ffi.formatEyreError
@@ -36,6 +42,42 @@ class SubscriptionUpdateTest {
 		profile = folder.newFile("profile.yaml")
 		profile.writeBytes(original)
 	}
+
+	@Test
+	fun failedImportCanRetryWithTheSameNameWithoutOverwritingThePreviousProfile() =
+		runBlocking {
+			val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as android.app.Application
+			withContext(Dispatchers.Main) {
+				val vm = ProfileViewModel(app)
+				val previous = vm.profiles.map { it.id }.toSet()
+				val name = "subscription-test-${System.nanoTime()}"
+				try {
+					val first = File(checkNotNull(vm.saveFileToAppDirectory(app, Uri.fromFile(profile), name)))
+
+					suspend fun add(body: ByteArray) =
+						serve(body) { url ->
+							vm.addRemoteProfile(app, name, url)
+							withTimeout(10_000) {
+								while (vm.download is ProfileDownload.Running) delay(20)
+								vm.download
+							}
+						}
+					assertEquals(ProfileDownload.Failed, add("rules: [".toByteArray()))
+					assertArrayEquals(original, first.readBytes())
+					assertEquals(ProfileDownload.Succeeded(null), add(updated))
+					val added = vm.profiles.filter { it.id !in previous }
+					assertEquals(2, added.size)
+					assertTrue(added[0].filePath != added[1].filePath)
+					assertArrayEquals(original, first.readBytes())
+					assertArrayEquals(updated, File(added[1].filePath).readBytes())
+				} finally {
+					vm.profiles
+						.filter { it.id !in previous }
+						.asReversed()
+						.forEach { vm.deleteProfile(app, it) }
+				}
+			}
+		}
 
 	@Test
 	fun completeValidDownloadReplacesProfile() =
@@ -97,7 +139,14 @@ class SubscriptionUpdateTest {
 		contentLength: Int = body.size,
 		status: String = "200 OK",
 		destination: String = profile.path,
-	): SubscriptionUpdate =
+	): SubscriptionUpdate = serve(body, contentLength, status) { url -> updateSubscription(url, destination, null, null, null) }
+
+	private suspend fun <T> serve(
+		body: ByteArray,
+		contentLength: Int = body.size,
+		status: String = "200 OK",
+		request: suspend (String) -> T,
+	): T =
 		coroutineScope {
 			ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
 				server.soTimeout = 10_000
@@ -114,7 +163,7 @@ class SubscriptionUpdateTest {
 							output.write(body)
 						}
 					}
-				val result = updateSubscription("http://127.0.0.1:${server.localPort}/config", destination, null, null, null)
+				val result = request("http://127.0.0.1:${server.localPort}/config")
 				responder.await()
 				result
 			}

@@ -1,5 +1,6 @@
 package rs.clash.android.ui
 
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -48,7 +49,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -75,7 +75,10 @@ import rs.clash.android.ui.components.TextInfoDialog
 import rs.clash.android.ui.components.VerificationResultCard
 import rs.clash.android.ui.components.formatFileSize
 import rs.clash.android.ui.components.rememberProfileTransfer
+import rs.clash.android.viewmodel.ProfileDownload
 import rs.clash.android.viewmodel.ProfileViewModel
+import rs.clash.android.viewmodel.Verification
+import java.io.Serializable
 
 @Destination<RootGraph>()
 @OptIn(ExperimentalMaterial3Api::class)
@@ -86,74 +89,33 @@ fun ProfileScreen(
 	vm: ProfileViewModel = viewModel(),
 ) {
 	val context = LocalContext.current
-	val openTransfer = rememberProfileTransfer(vm.transfer)
-	var addSource by rememberSaveable { mutableStateOf<ProfileSource?>(null) }
-	val showNameDialog = remember { mutableStateOf(false) }
-	val profileName = remember { mutableStateOf("") }
-	val showRemoteDialog = remember { mutableStateOf(false) }
-	val remoteName = remember { mutableStateOf("") }
-	val remoteUrl = remember { mutableStateOf("") }
-	val remoteAutoUpdate = remember { mutableStateOf(false) }
-	val remoteUserAgent = remember { mutableStateOf("") }
-	val remoteProxyUrl = remember { mutableStateOf("") }
-	val wasDownloading = remember { mutableStateOf(false) }
-
-	var showInfoDialog by remember { mutableStateOf(false) }
-
-	// Update dialog state
-	val showUpdateDialog = remember { mutableStateOf(false) }
-	val updateProfile = remember { mutableStateOf<rs.clash.android.model.Profile?>(null) }
-	val updateUserAgent = remember { mutableStateOf("") }
-	val updateProxyUrl = remember { mutableStateOf("") }
-	val wasUpdating = remember { mutableStateOf(false) }
-	
-	// Auto-close remote dialog when download completes
-	LaunchedEffect(vm.isDownloading) {
-		if (wasDownloading.value && !vm.isDownloading && showRemoteDialog.value) {
-			// Download completed successfully, close dialog and reset fields
-			showRemoteDialog.value = false
-			remoteName.value = ""
-			remoteUrl.value = ""
-			remoteAutoUpdate.value = false
-			remoteUserAgent.value = ""
-			remoteProxyUrl.value = ""
-			wasDownloading.value = false
-		} else if (wasUpdating.value && !vm.isDownloading && showUpdateDialog.value) {
-			// Update completed successfully, close dialog
-			showUpdateDialog.value = false
-			updateProfile.value = null
-			updateUserAgent.value = ""
-			updateProxyUrl.value = ""
-			wasUpdating.value = false
-		} else if (vm.isDownloading) {
-			wasDownloading.value = true
+	val openTransfer = rememberProfileTransfer(vm.transfer) { id -> vm.profiles.firstOrNull { it.id == id } }
+	var dialog by rememberSaveable { mutableStateOf<ProfileDialog?>(null) }
+	val download = vm.download
+	val isDownloading = download is ProfileDownload.Running
+	LaunchedEffect(download) {
+		if (download is ProfileDownload.Succeeded) {
+			val completedDialog = download.profileId?.let(ProfileDialog::Update) ?: ProfileDialog.Remote
+			if (dialog == completedDialog) dialog = null
+			vm.acknowledgeDownload()
 		}
-	}
-	
-	// Load saved file path on first composition
-	LaunchedEffect(Unit) {
-		vm.loadSavedFilePath()
 	}
 
 	val launcher =
 		rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-			uri?.let {
-				vm.selectFile(context, it)
-				// Show dialog to enter profile name
-				showNameDialog.value = true
-			}
+			if (uri != null) dialog = ProfileDialog.Name(uri.toString(), vm.displayName(context, uri))
 		}
 
-	addSource?.let { source ->
+	(dialog as? ProfileDialog.Source)?.let { (source) ->
 		AddProfileDialog(
 			source = source,
-			onSelect = { addSource = it },
-			onDismiss = { addSource = null },
+			onSelect = { dialog = ProfileDialog.Source(it) },
+			onDismiss = { dialog = null },
 			onContinue = {
-				addSource = null
+				dialog = null
 				when (source) {
 					ProfileSource.Local -> launcher.launch(arrayOf("*/*"))
-					ProfileSource.Remote -> showRemoteDialog.value = true
+					ProfileSource.Remote -> dialog = ProfileDialog.Remote
 					ProfileSource.LocalSend -> openTransfer(null)
 				}
 			},
@@ -161,17 +123,19 @@ fun ProfileScreen(
 	}
 
 	// Info dialog
-	if (showInfoDialog) {
+	if (dialog == ProfileDialog.Info) {
 		TextInfoDialog(
 			title = stringResource(R.string.profile_compatibility_title),
 			content = stringResource(R.string.profile_compatibility_note),
-			onDismiss = { showInfoDialog = false },
+			onDismiss = { dialog = null },
 		)
 	}
 
 	// Update profile dialog
-	if (showUpdateDialog.value && updateProfile.value != null) {
-		val profile = updateProfile.value!!
+	val update = dialog as? ProfileDialog.Update
+	vm.profiles.firstOrNull { it.id == update?.id }?.let { profile ->
+		val updateUserAgent = rememberSaveable(profile.id) { mutableStateOf(profile.userAgent.orEmpty()) }
+		val updateProxyUrl = rememberSaveable(profile.id) { mutableStateOf(profile.proxyUrl.orEmpty()) }
 		val configuredProxyUrl = updateProxyUrl.value.trim().takeIf { it.isNotEmpty() }
 		val effectiveConfiguredProxyUrl =
 			configuredProxyUrl ?: profile.proxyUrl?.trim()?.takeIf { it.isNotEmpty() }
@@ -179,11 +143,8 @@ fun ProfileScreen(
 		val clashProxyUrl = session.localProxyUrl
 		AlertDialog(
 			onDismissRequest = {
-				if (!vm.isDownloading) {
-					showUpdateDialog.value = false
-					updateProfile.value = null
-					updateUserAgent.value = ""
-					updateProxyUrl.value = ""
+				if (!isDownloading) {
+					dialog = null
 				}
 			},
 			title = { Text(stringResource(R.string.profile_update_config)) },
@@ -197,14 +158,14 @@ fun ProfileScreen(
 						style = MaterialTheme.typography.titleSmall,
 						fontWeight = FontWeight.Bold,
 					)
-					if (vm.isDownloading) {
+					if (isDownloading) {
 						Text(
 							text = stringResource(R.string.profile_downloading),
 							style = MaterialTheme.typography.bodyMedium,
 							fontWeight = FontWeight.Bold,
 							color = MaterialTheme.colorScheme.primary,
 						)
-						val progress = vm.downloadProgress
+						val progress = download.progress
 						if (progress != null && progress.total > 0U) {
 							val percentage = (progress.downloaded.toFloat() / progress.total.toFloat())
 							LinearProgressIndicator(
@@ -241,7 +202,7 @@ fun ProfileScreen(
 						placeholder = { Text(stringResource(R.string.profile_ua_placeholder)) },
 						singleLine = true,
 						modifier = Modifier.fillMaxWidth(),
-						enabled = !vm.isDownloading,
+						enabled = !isDownloading,
 					)
 					OutlinedTextField(
 						value = updateProxyUrl.value,
@@ -250,7 +211,7 @@ fun ProfileScreen(
 						placeholder = { Text(stringResource(R.string.profile_proxy_placeholder)) },
 						singleLine = true,
 						modifier = Modifier.fillMaxWidth(),
-						enabled = !vm.isDownloading,
+						enabled = !isDownloading,
 					)
 					Text(
 						text =
@@ -286,11 +247,10 @@ fun ProfileScreen(
 							updateUserAgent.value.takeIf { it.isNotBlank() },
 							updateProxyUrl.value.takeIf { it.isNotBlank() },
 						)
-						wasUpdating.value = true
 					},
-					enabled = !vm.isDownloading,
+					enabled = !isDownloading,
 				) {
-					if (vm.isDownloading) {
+					if (isDownloading) {
 						CircularProgressIndicator(
 							modifier = Modifier.size(16.dp),
 							strokeWidth = 2.dp,
@@ -303,12 +263,9 @@ fun ProfileScreen(
 			dismissButton = {
 				TextButton(
 					onClick = {
-						showUpdateDialog.value = false
-						updateProfile.value = null
-						updateUserAgent.value = ""
-						updateProxyUrl.value = ""
+						dialog = null
 					},
-					enabled = !vm.isDownloading,
+					enabled = !isDownloading,
 				) {
 					Text(stringResource(R.string.cancel))
 				}
@@ -317,16 +274,16 @@ fun ProfileScreen(
 	}
 
 	// Remote profile dialog
-	if (showRemoteDialog.value) {
+	if (dialog == ProfileDialog.Remote) {
+		val remoteName = rememberSaveable { mutableStateOf("") }
+		val remoteUrl = rememberSaveable { mutableStateOf("") }
+		val remoteUserAgent = rememberSaveable { mutableStateOf("") }
+		val remoteProxyUrl = rememberSaveable { mutableStateOf("") }
+		val remoteAutoUpdate = rememberSaveable { mutableStateOf(false) }
 		AlertDialog(
 			onDismissRequest = {
-				if (!vm.isDownloading) {
-					showRemoteDialog.value = false
-					remoteName.value = ""
-					remoteUrl.value = ""
-					remoteAutoUpdate.value = false
-					remoteUserAgent.value = ""
-					remoteProxyUrl.value = ""
+				if (!isDownloading) {
+					dialog = null
 				}
 			},
 			title = { Text(stringResource(R.string.profile_add_remote)) },
@@ -335,7 +292,7 @@ fun ProfileScreen(
 					verticalArrangement = Arrangement.spacedBy(8.dp),
 					modifier = Modifier.verticalScroll(rememberScrollState()),
 				) {
-					if (vm.isDownloading) {
+					if (isDownloading) {
 						Text(
 							text = stringResource(R.string.profile_downloading),
 							style = MaterialTheme.typography.bodyMedium,
@@ -343,7 +300,7 @@ fun ProfileScreen(
 							color = MaterialTheme.colorScheme.primary,
 						)
 						
-						val progress = vm.downloadProgress
+						val progress = download.progress
 						if (progress != null && progress.total > 0U) {
 							// Determinate progress
 							val percentage = (progress.downloaded.toFloat() / progress.total.toFloat())
@@ -383,7 +340,7 @@ fun ProfileScreen(
 						placeholder = { Text(stringResource(R.string.profile_name_placeholder)) },
 						singleLine = true,
 						modifier = Modifier.fillMaxWidth(),
-						enabled = !vm.isDownloading,
+						enabled = !isDownloading,
 					)
 					OutlinedTextField(
 						value = remoteUrl.value,
@@ -392,7 +349,7 @@ fun ProfileScreen(
 						placeholder = { Text(stringResource(R.string.profile_url_placeholder)) },
 						singleLine = true,
 						modifier = Modifier.fillMaxWidth(),
-						enabled = !vm.isDownloading,
+						enabled = !isDownloading,
 					)
 					OutlinedTextField(
 						value = remoteUserAgent.value,
@@ -401,7 +358,7 @@ fun ProfileScreen(
 						placeholder = { Text(stringResource(R.string.profile_ua_placeholder)) },
 						singleLine = true,
 						modifier = Modifier.fillMaxWidth(),
-						enabled = !vm.isDownloading,
+						enabled = !isDownloading,
 					)
 					OutlinedTextField(
 						value = remoteProxyUrl.value,
@@ -410,12 +367,12 @@ fun ProfileScreen(
 						placeholder = { Text(stringResource(R.string.profile_proxy_placeholder)) },
 						singleLine = true,
 						modifier = Modifier.fillMaxWidth(),
-						enabled = !vm.isDownloading,
+						enabled = !isDownloading,
 					)
 					Row(
 						verticalAlignment = Alignment.CenterVertically,
 						modifier =
-							Modifier.clickable(enabled = !vm.isDownloading) {
+							Modifier.clickable(enabled = !isDownloading) {
 								remoteAutoUpdate.value = !remoteAutoUpdate.value
 							},
 					) {
@@ -442,9 +399,9 @@ fun ProfileScreen(
 							)
 						}
 					},
-					enabled = remoteName.value.isNotBlank() && remoteUrl.value.isNotBlank() && !vm.isDownloading,
+					enabled = remoteName.value.isNotBlank() && remoteUrl.value.isNotBlank() && !isDownloading,
 				) {
-					if (vm.isDownloading) {
+					if (isDownloading) {
 						CircularProgressIndicator(
 							modifier = Modifier.size(16.dp),
 							strokeWidth = 2.dp,
@@ -457,14 +414,9 @@ fun ProfileScreen(
 			dismissButton = {
 				TextButton(
 					onClick = {
-						showRemoteDialog.value = false
-						remoteName.value = ""
-						remoteUrl.value = ""
-						remoteAutoUpdate.value = false
-						remoteUserAgent.value = ""
-						remoteProxyUrl.value = ""
+						dialog = null
 					},
-					enabled = !vm.isDownloading,
+					enabled = !isDownloading,
 				) {
 					Text(stringResource(R.string.cancel))
 				}
@@ -473,11 +425,11 @@ fun ProfileScreen(
 	}
 
 	// Name input dialog
-	if (showNameDialog.value && vm.selectedFile != null) {
+	(dialog as? ProfileDialog.Name)?.let { file ->
+		val profileName = rememberSaveable(file.uri) { mutableStateOf("") }
 		AlertDialog(
 			onDismissRequest = {
-				showNameDialog.value = false
-				profileName.value = ""
+				dialog = null
 			},
 			title = { Text(stringResource(R.string.profile_enter_config_name)) },
 			text = {
@@ -485,7 +437,7 @@ fun ProfileScreen(
 					value = profileName.value,
 					onValueChange = { profileName.value = it },
 					label = { Text(stringResource(R.string.profile_config_name)) },
-					placeholder = { Text(vm.selectedFile?.name ?: stringResource(R.string.profile_my_config)) },
+					placeholder = { Text(file.name) },
 					singleLine = true,
 				)
 			},
@@ -494,12 +446,9 @@ fun ProfileScreen(
 					onClick = {
 						val name =
 							profileName.value.ifBlank {
-								vm.selectedFile?.name?.substringBeforeLast('.') ?: "配置"
+								file.name.substringBeforeLast('.')
 							}
-						vm.saveFileToAppDirectory(context, vm.selectedFile!!.uri, name)
-						vm.clearSelection()
-						showNameDialog.value = false
-						profileName.value = ""
+						if (vm.saveFileToAppDirectory(context, Uri.parse(file.uri), name) != null) dialog = null
 					},
 				) {
 					Text(stringResource(R.string.confirm))
@@ -508,9 +457,7 @@ fun ProfileScreen(
 			dismissButton = {
 				TextButton(
 					onClick = {
-						showNameDialog.value = false
-						profileName.value = ""
-						vm.clearSelection()
+						dialog = null
 					},
 				) {
 					Text(stringResource(R.string.cancel))
@@ -526,7 +473,7 @@ fun ProfileScreen(
 				title = { Text(stringResource(R.string.profile_title)) },
 				windowInsets = WindowInsets(),
 				actions = {
-					IconButton(onClick = { showInfoDialog = true }) {
+					IconButton(onClick = { dialog = ProfileDialog.Info }) {
 						Icon(
 							imageVector = Icons.Filled.Info,
 							contentDescription = stringResource(R.string.profile_compatibility_title),
@@ -546,11 +493,12 @@ fun ProfileScreen(
 			verticalArrangement = Arrangement.spacedBy(16.dp),
 		) {
 			// Current Active Profile Card
-			if (vm.activeProfile != null) {
+			val active = vm.activeProfile
+			if (active != null) {
 				ActiveProfileCard(
-					profile = vm.activeProfile!!,
+					profile = active,
 					onVerify = vm::verifyCurrentConfig,
-					isVerifying = vm.isVerifying,
+					isVerifying = vm.verification == Verification.Checking,
 					modifier = Modifier.fillMaxWidth(),
 				)
 			} else {
@@ -579,13 +527,13 @@ fun ProfileScreen(
 				}
 			}
 
-			FilledTonalButton(onClick = { addSource = ProfileSource.Local }, modifier = Modifier.fillMaxWidth()) {
+			FilledTonalButton(onClick = { dialog = ProfileDialog.Source(ProfileSource.Local) }, modifier = Modifier.fillMaxWidth()) {
 				Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(20.dp))
 				Spacer(modifier = Modifier.width(8.dp))
 				Text(stringResource(R.string.profile_add))
 			}
 
-			vm.verificationResult?.let { result ->
+			(vm.verification as? Verification.Result)?.let { result ->
 				VerificationResultCard(
 					result = result,
 					onDismiss = { vm.clearVerificationResult() },
@@ -618,10 +566,7 @@ fun ProfileScreen(
 						onUpdate =
 							if (profile.type == ProfileType.REMOTE) {
 								{
-									updateProfile.value = profile
-									updateUserAgent.value = profile.userAgent ?: ""
-									updateProxyUrl.value = profile.proxyUrl ?: ""
-									showUpdateDialog.value = true
+									dialog = ProfileDialog.Update(profile.id)
 								}
 							} else {
 								null
@@ -632,6 +577,25 @@ fun ProfileScreen(
 			}
 		}
 	}
+}
+
+private sealed interface ProfileDialog : Serializable {
+	data class Source(
+		val choice: ProfileSource,
+	) : ProfileDialog
+
+	data class Name(
+		val uri: String,
+		val name: String,
+	) : ProfileDialog
+
+	data object Remote : ProfileDialog
+
+	data class Update(
+		val id: String,
+	) : ProfileDialog
+
+	data object Info : ProfileDialog
 }
 
 private enum class ProfileSource(

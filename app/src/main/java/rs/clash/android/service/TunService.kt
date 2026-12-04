@@ -8,7 +8,10 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelFileDescriptor
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import uniffi.clash_android_ffi.ProfileOverride
 import uniffi.clash_android_ffi.runClash
@@ -70,22 +73,25 @@ class TunService : VpnService() {
 		// when runClash fails before spawning the native task.
 		val clash =
 			try {
-				runClash(
-					path,
-					cacheDir.path,
-					ProfileOverride(fd, allowLan = config.optBoolean("allowLan"), fakeIp = fakeIp, ipv6 = ipv6),
-				)
-			} catch (e: CancellationException) {
-				throw e
+				// Finish the ownership handoff even if Android revokes the session during startup.
+				withContext(NonCancellable) {
+					runClash(
+						path,
+						cacheDir.path,
+						ProfileOverride(fd, allowLan = config.optBoolean("allowLan"), fakeIp = fakeIp, ipv6 = ipv6),
+					)
+				}
 			} catch (e: Exception) {
 				ParcelFileDescriptor.adoptFd(fd).close()
 				throw e
 			}
 		try {
+			currentCoroutineContext().ensureActive()
 			ready(clash.mixedPort().toInt())
 			clash.awaitStopped()
 		} finally {
 			clash.shutdown()
+			clash.close()
 		}
 	}
 }

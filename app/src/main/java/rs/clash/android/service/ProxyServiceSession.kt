@@ -31,12 +31,10 @@ internal class ProxyServiceSession(
 	companion object {
 		const val CONFIG = "session_config"
 		const val STOP = "rs.clash.android.STOP_VPN"
-		const val CORE_READY = 2
 	}
 
 	private var job: Job? = null
-	private var status = 0
-	private var port = 0
+	private var status: VpnSessionState = VpnSessionState.Stopped
 	private var observer: Messenger? = null
 
 	private val control =
@@ -63,7 +61,7 @@ internal class ProxyServiceSession(
 
 	private fun sendState() {
 		try {
-			observer?.send(Message.obtain(null, ProxySession.STATE, status, port))
+			observer?.send(Message.obtain(null, ProxySession.STATE, status.wireCode, status.mixedPort ?: 0))
 		} catch (_: RemoteException) {
 			observer = null
 		}
@@ -88,7 +86,7 @@ internal class ProxyServiceSession(
 			service.stopSelf()
 			return Service.START_NOT_STICKY
 		}
-		status = 1
+		status = VpnSessionState.Starting()
 		sendState()
 		job =
 			CoroutineScope(Dispatchers.Main).launch(start = CoroutineStart.UNDISPATCHED) {
@@ -110,8 +108,7 @@ internal class ProxyServiceSession(
 							settings
 						}
 					run(config) {
-						status = CORE_READY
-						port = it
+						status = VpnSessionState.Ready(it.takeIf { port -> port > 0 })
 						sendState()
 					}
 				} catch (e: CancellationException) {
@@ -119,8 +116,7 @@ internal class ProxyServiceSession(
 				} catch (e: Exception) {
 					Log.e("clash", "Proxy startup or session failed", e)
 				} finally {
-					status = 0
-					port = 0
+					status = VpnSessionState.Stopped
 					sendState()
 					service.stopSelf()
 					ProxyDiagnostics.markStopped()

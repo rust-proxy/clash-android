@@ -15,7 +15,8 @@ internal object TproxyManager {
 	fun main(args: Array<String>) {
 		try {
 			check(Process.myUid() == 0)
-			val (action, rawUid, abi, library, control) = args
+			val (command, rawUid, abi, library, control) = args
+			val action = TproxyAction.entries.single { it.wire == command }
 			val uid = rawUid.toInt()
 			require(uid >= 10000)
 			val config = JSONObject(System.`in`.bufferedReader().readText())
@@ -27,16 +28,15 @@ internal object TproxyManager {
 					val rules = TproxyRules(dir)
 					val status = TproxySocket.request(control, uid)
 					when (action) {
-						"recover" -> if (status?.ready != true || !rules.installed) stop(rules, control, uid)
-						"stop" -> stop(rules, control, uid)
-						"start", "restart" -> {
-							if (action == "restart" || status?.ready != true || status.ownerUid != 0 || !rules.installed) {
+						TproxyAction.Recover -> if (status?.ready != true || !rules.installed) stop(rules, control, uid)
+						TproxyAction.Stop -> stop(rules, control, uid)
+						TproxyAction.Start, TproxyAction.Restart -> {
+							if (action == TproxyAction.Restart || status?.ready != true || status.ownerUid != 0 || !rules.installed) {
 								val launcher = moduleLauncher(abi)
 								stop(rules, control, uid)
 								start(launcher, library, control, uid, config, rules)
 							}
 						}
-						else -> error("Unknown TPROXY operation")
 					}
 				}
 			}

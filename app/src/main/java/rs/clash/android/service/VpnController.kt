@@ -29,12 +29,36 @@ sealed interface VpnStartResult {
 	) : VpnStartResult
 }
 
-data class VpnSessionState(
-	val running: Boolean = false,
-	val mixedPort: Int? = null,
-	val coreReady: Boolean = false,
+sealed class VpnSessionState(
+	internal val wireCode: Int,
+	open val mixedPort: Int? = null,
 ) {
+	data object Stopped : VpnSessionState(0)
+
+	data class Starting(
+		override val mixedPort: Int? = null,
+	) : VpnSessionState(1)
+
+	data class Ready(
+		override val mixedPort: Int? = null,
+	) : VpnSessionState(2)
+
+	val running: Boolean get() = this !== Stopped
+	val coreReady: Boolean get() = this is Ready
 	val localProxyUrl: String? get() = mixedPort?.let { "http://127.0.0.1:$it" }
+
+	internal companion object {
+		fun fromWire(
+			code: Int,
+			port: Int,
+		): VpnSessionState? =
+			when (code) {
+				0 -> Stopped
+				1 -> Starting(port.takeIf { it > 0 })
+				2 -> Ready(port.takeIf { it > 0 })
+				else -> null
+			}
+	}
 }
 
 interface VpnController {
@@ -52,9 +76,6 @@ interface VpnController {
 }
 
 /** Port announcements during startup should not restart page requests. */
-internal val VpnController.runningChanges: Flow<Boolean>
-	get() = session.map { it.running }.distinctUntilChanged()
-
 internal val VpnController.coreReadyChanges: Flow<Boolean>
 	get() = session.map { it.coreReady }.distinctUntilChanged()
 
@@ -84,7 +105,7 @@ internal class AndroidVpnController(
 		if (session.value.running || restarting?.isActive == true) return VpnStartResult.Started
 		val config = sessionConfig() ?: return VpnStartResult.MissingProfile
 		if (JSONObject(config).optBoolean(NativeTproxy.MODE_KEY)) {
-			native.enqueue("start", JSONObject(config))
+			native.enqueue(TproxyAction.Start, JSONObject(config))
 			return VpnStartResult.Started
 		}
 		return withStartIntent(config) { ContextCompat.startForegroundService(context, it) }
@@ -104,7 +125,7 @@ internal class AndroidVpnController(
 						config = sessionConfig()
 						result =
 							if (native.state.value.running && config != null) {
-								native.change("restart", JSONObject(config))
+								native.change(TproxyAction.Restart, JSONObject(config))
 								VpnStartResult.Started
 							} else {
 								withStartIntent(config) { proxy.restart(it) }
@@ -162,7 +183,7 @@ internal class AndroidVpnController(
 	override fun stop() {
 		restarting?.cancel()
 		if (native.state.value.running) {
-			native.enqueue("stop")
+			native.enqueue(TproxyAction.Stop)
 		} else {
 			context.startService(Intent(context, TunService::class.java).setAction(ProxyServiceSession.STOP))
 		}

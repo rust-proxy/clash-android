@@ -1,5 +1,6 @@
 package rs.clash.android
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -43,9 +44,11 @@ import rs.clash.android.viewmodel.HomeEffect
 import rs.clash.android.viewmodel.HomeUiState
 import rs.clash.android.viewmodel.HomeViewModel
 import rs.clash.android.viewmodel.PanelAction
+import rs.clash.android.viewmodel.PanelLoad
 import rs.clash.android.viewmodel.PanelUiState
 import rs.clash.android.viewmodel.PanelViewModel
 import rs.clash.android.viewmodel.ProxyDelay
+import rs.clash.android.viewmodel.VpnPermission
 import uniffi.clash_android_ffi.ConnectionsResponse
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -78,7 +81,7 @@ class PageStateTest {
 	fun announcingMixedPortPreservesTheInFlightOverviewRequest() =
 		runTest {
 			val vpn = FakeVpn(running = true)
-			vpn.session.value = VpnSessionState(running = true, coreReady = false)
+			vpn.session.value = VpnSessionState.Starting()
 			val response = CompletableDeferred<Overview>()
 			var requests = 0
 			val home =
@@ -95,11 +98,11 @@ class PageStateTest {
 			advanceTimeBy(3000)
 			runCurrent()
 			assertEquals(0, requests)
-			vpn.session.value = VpnSessionState(running = true, coreReady = true)
+			vpn.session.value = VpnSessionState.Ready()
 			advanceTimeBy(1000)
 			runCurrent()
 			assertEquals(1, requests)
-			vpn.session.value = VpnSessionState(running = true, coreReady = true, mixedPort = 17890)
+			vpn.session.value = VpnSessionState.Ready(17890)
 			runCurrent()
 			response.complete(Overview(connectionCount = 7))
 			runCurrent()
@@ -201,12 +204,12 @@ class PageStateTest {
 			runCurrent()
 			assertEquals(1, home.uiState.value.overview.connectionCount)
 			first.cancelAndJoin()
-			vpn.session.value = VpnSessionState(running = false)
+			vpn.session.value = VpnSessionState.Stopped
 			runCurrent()
 			assertEquals(HomeUiState(), home.uiState.value)
-			vpn.session.value = VpnSessionState(running = true, coreReady = true)
+			vpn.session.value = VpnSessionState.Ready()
 			runCurrent()
-			assertEquals(HomeUiState(isVpnRunning = true), home.uiState.value)
+			assertEquals(HomeUiState(session = VpnSessionState.Ready()), home.uiState.value)
 			assertEquals(1, calls)
 			val returned = backgroundScope.launch { home.observe() }
 			runCurrent()
@@ -353,10 +356,10 @@ class PageStateTest {
 					.isNotEmpty(),
 			)
 			first.cancelAndJoin()
-			vpn.session.value = VpnSessionState(running = false)
+			vpn.session.value = VpnSessionState.Stopped
 			runCurrent()
 			assertEquals(PanelUiState(), panel.uiState.value)
-			vpn.session.value = VpnSessionState(running = true, coreReady = true)
+			vpn.session.value = VpnSessionState.Ready()
 			runCurrent()
 			assertTrue(
 				panel.uiState.value.proxies
@@ -512,6 +515,27 @@ class PageStateTest {
 		}
 
 	@Test
+	fun serviceWireStatesPreserveStartupPortsAndIgnoreUnknownPhases() {
+		assertEquals(VpnSessionState.Stopped, VpnSessionState.fromWire(0, 7890))
+		assertEquals(VpnSessionState.Starting(7890), VpnSessionState.fromWire(1, 7890))
+		assertEquals(VpnSessionState.Ready(), VpnSessionState.fromWire(2, 0))
+		assertEquals(null, VpnSessionState.fromWire(3, 7890))
+	}
+
+	@Test
+	fun restoredPermissionRestartsOnlyIfTheRequestIsStillWanted() {
+		val vpn = FakeVpn(running = true)
+		val saved = SavedStateHandle(mapOf("vpn-permission" to VpnPermission.Restart))
+		val home = HomeViewModel(FakeOverview(), vpn, saved).also { viewModels.put("restored", it) }
+		home.onAction(HomeAction.PermissionResult(true))
+		assertEquals(1, vpn.restarts)
+		saved["vpn-permission"] = VpnPermission.Start
+		home.onAction(HomeAction.StopVpn)
+		home.onAction(HomeAction.PermissionResult(true))
+		assertEquals(0, vpn.starts)
+	}
+
+	@Test
 	fun deniedPermissionDoesNotStartVpnAndApprovedPermissionRechecksTheProfile() =
 		runBlocking {
 			val vpn = FakeVpn()
@@ -545,7 +569,7 @@ class PageStateTest {
 				val observing = launch { home.observe() }
 				try {
 					started.await()
-					vpn.session.value = VpnSessionState(running = false)
+					vpn.session.value = VpnSessionState.Stopped
 					yield()
 					release.complete(Unit)
 					home.uiState.first { !it.isVpnRunning }
@@ -587,7 +611,7 @@ class PageStateTest {
 					repeat(5) { yield() }
 					assertTrue(requested.tryReceive().isFailure)
 					assertEquals(ProxyDelay.Testing, panel.uiState.value.delays["leaf"])
-					vpn.session.value = VpnSessionState(running = false)
+					vpn.session.value = VpnSessionState.Stopped
 					cancellation.await()
 					panel.uiState.first { it == PanelUiState() }
 					assertTrue(cancelled)
@@ -654,6 +678,7 @@ class PageStateTest {
 					repository.fail = true
 					panel.onAction(PanelAction.Refresh)
 					assertEquals(R.string.home_api_error, panel.effects.first().resource)
+					assertEquals(PanelLoad.Failed, panel.uiState.value.load)
 					assertEquals(initial.proxies, panel.uiState.value.proxies)
 					assertFalse(panel.uiState.value.isRefreshing)
 					repository.fail = false
@@ -670,7 +695,7 @@ class PageStateTest {
 private class FakeVpn(
 	running: Boolean = false,
 ) : VpnController {
-	override val session = MutableStateFlow(VpnSessionState(running, coreReady = running))
+	override val session = MutableStateFlow<VpnSessionState>(if (running) VpnSessionState.Ready() else VpnSessionState.Stopped)
 	var starts = 0
 	var restarts = 0
 	var stops = 0
@@ -692,7 +717,7 @@ private class FakeVpn(
 
 	override fun stop() {
 		stops++
-		session.value = VpnSessionState()
+		session.value = VpnSessionState.Stopped
 	}
 }
 

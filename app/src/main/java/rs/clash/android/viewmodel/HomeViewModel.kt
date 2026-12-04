@@ -1,6 +1,7 @@
 package rs.clash.android.viewmodel
 
 import android.content.Intent
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -17,15 +18,18 @@ import rs.clash.android.data.AppData
 import rs.clash.android.data.Overview
 import rs.clash.android.data.OverviewRepository
 import rs.clash.android.service.VpnController
+import rs.clash.android.service.VpnSessionState
 import rs.clash.android.service.VpnStartResult
 import rs.clash.android.service.coreReadyChanges
-import rs.clash.android.service.runningChanges
 
 data class HomeUiState(
-	val isVpnRunning: Boolean = false,
-	val overview: Overview = Overview(),
-	val hasLoadedOverview: Boolean = false,
-)
+	val session: VpnSessionState = VpnSessionState.Stopped,
+	private val snapshot: Overview? = null,
+) {
+	val isVpnRunning get() = session.running
+	val overview get() = snapshot ?: Overview()
+	val hasLoadedOverview get() = snapshot != null
+}
 
 sealed interface HomeAction {
 	data object StartVpn : HomeAction
@@ -50,38 +54,48 @@ sealed interface HomeEffect {
 	) : HomeEffect
 }
 
+internal enum class VpnPermission { Start, Restart, Cancelled }
+
 class HomeViewModel(
-	private val overviewRepository: OverviewRepository = AppData.core,
-	private val vpn: VpnController = AppData.vpn,
+	private val overviewRepository: OverviewRepository,
+	private val vpn: VpnController,
+	private val savedState: SavedStateHandle = SavedStateHandle(),
 ) : ViewModel() {
-	private val state = MutableStateFlow(HomeUiState(isVpnRunning = vpn.session.value.running))
+	constructor(savedState: SavedStateHandle) : this(AppData.core, AppData.vpn, savedState)
+
+	private val state = MutableStateFlow(HomeUiState(session = vpn.session.value))
 	val uiState = state.asStateFlow()
 	private val effectChannel = Channel<HomeEffect>(Channel.BUFFERED)
-	private var restartAfterPermission = false
+	private var pendingPermission: VpnPermission?
+		get() = savedState["vpn-permission"]
+		set(value) {
+			savedState["vpn-permission"] = value
+		}
 	val effects = effectChannel.receiveAsFlow()
 
 	init {
 		// Keep service state current while hidden without polling the controller.
 		viewModelScope.launch {
-			vpn.runningChanges.collect { updateRunningState(it) }
-		}
-	}
-
-	private fun updateRunningState(running: Boolean) {
-		state.update { current ->
-			if (current.isVpnRunning == running) current else HomeUiState(isVpnRunning = running)
+			vpn.session.collect { session ->
+				state.update { current ->
+					if (session.coreReady) current.copy(session = session) else HomeUiState(session = session)
+				}
+			}
 		}
 	}
 
 	fun onAction(action: HomeAction) {
 		when (action) {
-			HomeAction.StartVpn -> startVpn()
-			HomeAction.RestartVpn -> startVpn(restart = true)
-			HomeAction.StopVpn -> vpn.stop()
+			HomeAction.StartVpn -> if (pendingPermission == null) startVpn()
+			HomeAction.RestartVpn -> if (pendingPermission == null) startVpn(restart = true)
+			HomeAction.StopVpn -> {
+				if (pendingPermission != null) pendingPermission = VpnPermission.Cancelled
+				vpn.stop()
+			}
 			is HomeAction.PermissionResult -> {
-				val restart = restartAfterPermission && vpn.session.value.running
-				restartAfterPermission = false
-				if (action.granted) startVpn(restart)
+				val pending = pendingPermission
+				pendingPermission = null
+				if (action.granted && pending != VpnPermission.Cancelled) startVpn(pending == VpnPermission.Restart && vpn.session.value.running)
 			}
 		}
 	}
@@ -110,7 +124,7 @@ class HomeViewModel(
 			VpnStartResult.Started -> Unit
 			VpnStartResult.MissingProfile -> effectChannel.trySend(HomeEffect.Message(R.string.home_select_profile_first))
 			is VpnStartResult.PermissionRequired -> {
-				restartAfterPermission = restart
+				pendingPermission = if (restart) VpnPermission.Restart else VpnPermission.Start
 				effectChannel.trySend(HomeEffect.RequestVpnPermission(result.intent))
 			}
 		}
@@ -130,12 +144,13 @@ class HomeViewModel(
 		try {
 			val overview = overviewRepository.getOverview()
 			currentCoroutineContext().ensureActive()
-			if (vpn.session.value.running) state.update { it.copy(overview = overview, hasLoadedOverview = true) }
+			val session = vpn.session.value
+			if (session.coreReady) state.value = HomeUiState(session, snapshot = overview)
 		} catch (e: CancellationException) {
 			throw e
 		} catch (e: Exception) {
 			currentCoroutineContext().ensureActive()
-			if (vpn.session.value.running) {
+			if (vpn.session.value.coreReady) {
 				effectChannel.send(HomeEffect.Message(R.string.home_stats_error, e.message ?: e.toString()))
 			}
 		}

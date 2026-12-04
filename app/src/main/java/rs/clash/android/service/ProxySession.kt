@@ -30,16 +30,32 @@ internal class ProxySession(
 		const val STOP_FOR_RESTART = 3
 	}
 
-	private val snapshot = MutableStateFlow(VpnSessionState())
+	private val snapshot = MutableStateFlow<VpnSessionState>(VpnSessionState.Stopped)
 	val state = snapshot.asStateFlow()
 
 	private var observers = 0
-	private var connection: Connection? = null
+
+	private sealed class Binding(
+		open val client: Connection?,
+	) {
+		data object Detached : Binding(null)
+
+		class Waiting(
+			override val client: Connection,
+		) : Binding(client)
+
+		class Connected(
+			override val client: Connection,
+			val binder: IBinder,
+		) : Binding(client)
+	}
+
+	private var binding: Binding = Binding.Detached
 
 	suspend fun restart(intent: Intent) {
-		val binder = connection?.binder ?: return
+		val binder = (binding as? Binding.Connected)?.binder ?: return
 		stopAndAwaitExit(binder)
-		snapshot.value = VpnSessionState()
+		snapshot.value = VpnSessionState.Stopped
 		reconnect()
 		ContextCompat.startForegroundService(context, intent)
 		// Binder death can arrive before ActivityManager removes the old process record.
@@ -82,9 +98,9 @@ internal class ProxySession(
 
 	private fun reconnect() {
 		if (observers == 0) return
-		connection?.let(context::unbindService)
+		binding.client?.let(context::unbindService)
 		val client = Connection()
-		connection = client
+		binding = Binding.Waiting(client)
 		val intent = Intent(context, TunService::class.java).setAction(OBSERVE)
 		// Binding without BIND_AUTO_CREATE also observes subsequent starts.
 		context.bindService(intent, client, 0)
@@ -92,26 +108,23 @@ internal class ProxySession(
 
 	fun detach() {
 		if (--observers != 0) return
-		connection?.let(context::unbindService)
-		connection = null
-		snapshot.value = VpnSessionState()
+		binding.client?.let(context::unbindService)
+		binding = Binding.Detached
+		snapshot.value = VpnSessionState.Stopped
 	}
 
 	private inner class Connection : ServiceConnection {
-		var binder: IBinder? = null
-			private set
-
 		override fun onServiceConnected(
 			name: ComponentName,
 			service: IBinder,
 		) {
-			if (connection !== this) return
-			binder = service
+			if (binding.client !== this) return
+			val connected = Binding.Connected(this, service)
+			binding = connected
 			val handler =
 				Handler(Looper.getMainLooper()) { message ->
-					if (connection === this && message.what == STATE) {
-						val running = message.arg1 != 0
-						snapshot.value = VpnSessionState(running, message.arg2.takeIf { running && it > 0 }, message.arg1 == ProxyServiceSession.CORE_READY)
+					if (binding === connected && message.what == STATE) {
+						VpnSessionState.fromWire(message.arg1, message.arg2)?.let { snapshot.value = it }
 					}
 					true
 				}
@@ -123,9 +136,9 @@ internal class ProxySession(
 		}
 
 		override fun onServiceDisconnected(name: ComponentName) {
-			if (connection !== this) return
+			if (binding.client !== this) return
 			ProxyDiagnostics.recover(context, afterDisconnect = true)
-			snapshot.value = VpnSessionState()
+			snapshot.value = VpnSessionState.Stopped
 			reconnect()
 		}
 

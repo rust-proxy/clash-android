@@ -20,6 +20,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -33,17 +34,38 @@ import rs.clash.android.R
 import rs.clash.android.model.Profile
 import rs.clash.android.model.ProfileType
 import rs.clash.android.viewmodel.ProfileTransfer
+import rs.clash.android.viewmodel.TransferPhase
+import java.io.Serializable
+
+private sealed interface LanPermission : Serializable {
+	data object Receive : LanPermission
+
+	data class Send(
+		val profileId: String,
+	) : LanPermission
+
+	data object Denied : LanPermission
+}
 
 @Composable
-internal fun rememberProfileTransfer(transfer: ProfileTransfer): (Profile?) -> Unit {
+internal fun rememberProfileTransfer(
+	transfer: ProfileTransfer,
+	profileById: (String) -> Profile?,
+): (Profile?) -> Unit {
 	val context = LocalContext.current
 	val owner = LocalLifecycleOwner.current
-	var pending by remember { mutableStateOf<Profile?>(null) }
-	var denied by remember { mutableStateOf(false) }
+	var pending by rememberSaveable { mutableStateOf<LanPermission?>(null) }
 	val permission =
 		rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-			if (granted) transfer.open(pending) else denied = true
-			pending = null
+			val request = pending
+			pending = if (granted) null else LanPermission.Denied
+			if (granted) {
+				when (request) {
+					LanPermission.Receive -> transfer.open(null)
+					is LanPermission.Send -> profileById(request.profileId)?.let(transfer::open)
+					LanPermission.Denied, null -> Unit
+				}
+			}
 		}
 	DisposableEffect(owner, transfer) {
 		val observer =
@@ -57,11 +79,11 @@ internal fun rememberProfileTransfer(transfer: ProfileTransfer): (Profile?) -> U
 		}
 	}
 
-	if (denied) {
+	if (pending == LanPermission.Denied) {
 		AlertDialog(
-			onDismissRequest = { denied = false },
+			onDismissRequest = { pending = null },
 			text = { Text(stringResource(R.string.lan_permission)) },
-			confirmButton = { TextButton(onClick = { denied = false }) { Text(stringResource(R.string.confirm)) } },
+			confirmButton = { TextButton(onClick = { pending = null }) { Text(stringResource(R.string.confirm)) } },
 		)
 	}
 	ProfileTransferDialog(transfer)
@@ -69,7 +91,7 @@ internal fun rememberProfileTransfer(transfer: ProfileTransfer): (Profile?) -> U
 		if (Build.VERSION.SDK_INT >= 37 &&
 			context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) != PackageManager.PERMISSION_GRANTED
 		) {
-			pending = profile
+			pending = if (profile == null) LanPermission.Receive else LanPermission.Send(profile.id)
 			permission.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
 		} else {
 			transfer.open(profile)
@@ -94,7 +116,7 @@ private fun ProfileTransferDialog(transfer: ProfileTransfer) {
 				if (state.address.isNotEmpty()) Text(state.address)
 				if (state.message.isNotBlank()) Text(state.message)
 				if (!state.finished) {
-					if (state.busy || state.address.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
+					if (state.busy || state.phase == TransferPhase.Opening) LinearProgressIndicator(Modifier.fillMaxWidth())
 					if (offer != null) {
 						Text(stringResource(R.string.lan_offer, offer.alias, offer.name, formatFileSize(offer.size.toLong())))
 						if (offer.hasSubscription) Text(stringResource(R.string.lan_receive_subscription))
@@ -105,7 +127,7 @@ private fun ProfileTransferDialog(transfer: ProfileTransfer) {
 						if (state.profile.type == ProfileType.REMOTE) Text(stringResource(R.string.lan_share_subscription))
 						if (state.peers.isEmpty()) Text(stringResource(R.string.lan_discovering))
 						state.peers.forEach { peer ->
-							TextButton(enabled = !state.busy, onClick = { transfer.send(peer, pin) }) {
+							TextButton(enabled = state.phase == TransferPhase.Discovering, onClick = { transfer.send(peer, pin) }) {
 								Text("${peer.alias} · ${peer.address}")
 							}
 						}
@@ -122,7 +144,7 @@ private fun ProfileTransferDialog(transfer: ProfileTransfer) {
 							singleLine = true,
 							label = { Text(stringResource(R.string.lan_address)) },
 						)
-						TextButton(onClick = { transfer.find(address) }, enabled = address.isNotBlank() && !state.busy) {
+						TextButton(onClick = { transfer.find(address) }, enabled = address.isNotBlank() && state.phase == TransferPhase.Discovering) {
 							Text(stringResource(R.string.lan_find))
 						}
 					}

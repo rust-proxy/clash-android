@@ -37,14 +37,32 @@ sealed interface ProxyDelay {
 	) : ProxyDelay
 }
 
+enum class PanelLoad {
+	Stopped,
+	AwaitingFirstLoad,
+	LoadingFirst,
+	Loaded,
+	Failed,
+	Refreshing,
+	;
+
+	fun start() =
+		when (this) {
+			AwaitingFirstLoad -> LoadingFirst
+			Loaded, Failed -> Refreshing
+			else -> this
+		}
+}
+
 data class PanelUiState(
 	val proxies: List<ProxyInfo> = emptyList(),
 	val delays: Map<String, ProxyDelay> = emptyMap(),
-	val isRefreshing: Boolean = false,
-	val isVpnRunning: Boolean = false,
-	val hasLoaded: Boolean = false,
+	val load: PanelLoad = PanelLoad.Stopped,
 ) {
-	val isLoading: Boolean get() = isRefreshing || (isVpnRunning && !hasLoaded)
+	val isVpnRunning get() = load != PanelLoad.Stopped
+	val hasLoaded get() = load == PanelLoad.Loaded || load == PanelLoad.Failed || load == PanelLoad.Refreshing
+	val isRefreshing get() = load == PanelLoad.LoadingFirst || load == PanelLoad.Refreshing
+	val isLoading get() = isRefreshing || load == PanelLoad.AwaitingFirstLoad
 	val groups: List<ProxyInfo> get() = proxies.filter { it.all.isNotEmpty() }
 	val proxyTypes: Map<String, String> get() = proxies.associate { it.name to it.proxyType }
 }
@@ -71,7 +89,8 @@ class PanelViewModel(
 	private val repository: ProxyRepository = AppData.core,
 	private val vpn: VpnController = AppData.vpn,
 ) : ViewModel() {
-	private val state = MutableStateFlow(PanelUiState(isVpnRunning = vpn.session.value.running))
+	private val state =
+		MutableStateFlow(PanelUiState(load = if (vpn.session.value.coreReady) PanelLoad.AwaitingFirstLoad else PanelLoad.Stopped))
 	val uiState = state.asStateFlow()
 	private val actions = MutableSharedFlow<PanelAction>(extraBufferCapacity = 64)
 	private val messages = Channel<PanelMessage>(Channel.BUFFERED)
@@ -91,7 +110,7 @@ class PanelViewModel(
 
 	private fun updateRunningState(enabled: Boolean) {
 		state.update { current ->
-			if (current.isVpnRunning == enabled) current else PanelUiState(isVpnRunning = enabled)
+			if (current.isVpnRunning == enabled) current else PanelUiState(load = if (enabled) PanelLoad.AwaitingFirstLoad else PanelLoad.Stopped)
 		}
 	}
 
@@ -122,7 +141,7 @@ class PanelViewModel(
 					try {
 						repository.selectProxy(action.groupName, action.proxyName)
 						currentCoroutineContext().ensureActive()
-						if (vpn.session.value.running) loadProxies()
+						if (vpn.session.value.coreReady) loadProxies()
 					} catch (e: CancellationException) {
 						throw e
 					} catch (e: Exception) {
@@ -150,8 +169,10 @@ class PanelViewModel(
 	}
 
 	private suspend fun loadProxies(retryOnFailure: Boolean = false) {
-		if (!vpn.session.value.running) return
-		state.update { it.copy(isRefreshing = true) }
+		if (!vpn.session.value.coreReady) return
+		val previous = state.value.load
+		val loading = previous.start()
+		state.update { it.copy(load = loading) }
 		try {
 			val proxies =
 				try {
@@ -166,7 +187,7 @@ class PanelViewModel(
 					repository.getProxies()
 				}
 			currentCoroutineContext().ensureActive()
-			if (!vpn.session.value.running) return
+			if (!vpn.session.value.coreReady) return
 			state.update { current ->
 				val delays =
 					proxies
@@ -176,16 +197,16 @@ class PanelViewModel(
 							val value = if (previous == ProxyDelay.Testing) previous else measured ?: previous
 							value?.let { proxy.name to it }
 						}.toMap()
-				current.copy(proxies = proxies, delays = delays, hasLoaded = true)
+				current.copy(proxies = proxies, delays = delays, load = PanelLoad.Loaded)
 			}
 		} catch (e: CancellationException) {
 			throw e
 		} catch (e: Exception) {
 			currentCoroutineContext().ensureActive()
-			if (vpn.session.value.running) state.update { it.copy(hasLoaded = true) }
+			if (vpn.session.value.coreReady) state.update { it.copy(load = PanelLoad.Failed) }
 			reportError(R.string.home_api_error, e)
 		} finally {
-			state.update { it.copy(isRefreshing = false) }
+			state.update { if (it.load == loading) it.copy(load = previous) else it }
 		}
 	}
 
@@ -196,12 +217,12 @@ class PanelViewModel(
 			state.update { it.copy(delays = it.delays + (name to ProxyDelay.Testing)) }
 			val delay = repository.getProxyDelay(name)
 			currentCoroutineContext().ensureActive()
-			if (vpn.session.value.running) state.update { it.copy(delays = it.delays + (name to ProxyDelay.Measured(delay))) }
+			if (vpn.session.value.coreReady) state.update { it.copy(delays = it.delays + (name to ProxyDelay.Measured(delay))) }
 		} catch (e: CancellationException) {
 			throw e
 		} catch (e: Exception) {
 			currentCoroutineContext().ensureActive()
-			if (vpn.session.value.running) state.update { it.copy(delays = it.delays + (name to ProxyDelay.Timeout)) }
+			if (vpn.session.value.coreReady) state.update { it.copy(delays = it.delays + (name to ProxyDelay.Timeout)) }
 		} finally {
 			testing.remove(name)
 			state.update { current ->
@@ -220,6 +241,6 @@ class PanelViewModel(
 		error: Exception,
 	) {
 		currentCoroutineContext().ensureActive()
-		if (vpn.session.value.running) messages.send(PanelMessage(resource, error.message ?: error.toString()))
+		if (vpn.session.value.coreReady) messages.send(PanelMessage(resource, error.message ?: error.toString()))
 	}
 }
