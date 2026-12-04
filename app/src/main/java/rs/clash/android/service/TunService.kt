@@ -53,6 +53,11 @@ class TunService : VpnService() {
 				.addRoute("0.0.0.0", 0)
 				.addDnsServer("10.0.0.2")
 				.allowBypass()
+		val ipv6 = config.getBoolean("ipv6")
+		if (ipv6) {
+			builder.addAddress("fd42:ca:1::1", 128)
+			builder.addRoute("::", 0)
+		}
 		val allowed = config.getString("mode") == "ALLOWED"
 		if (!allowed) builder.addDisallowedApplication(packageName)
 		val apps = config.getJSONArray("apps")
@@ -67,7 +72,6 @@ class TunService : VpnService() {
 
 		val path = config.getString("path")
 		val fakeIp = config.getBoolean("fakeIp")
-		val ipv6 = config.getBoolean("ipv6")
 		val fd = checkNotNull(builder.establish()) { "VPN permission revoked" }.use { it.detachFd() }
 		// clash-rs takes ownership through AsyncDevice::from_fd. Reclaim the fd here only
 		// when runClash fails before spawning the native task.

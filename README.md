@@ -59,4 +59,6 @@ Clash Android 是基于 clash-rs 的 Android 代理客户端，支持 Android 7.
 3. 将「流量测试」纳入代理范围，启动代理后再次测试。
 4. 验证远端节点时，将目标改为该节点可达的回显服务，结合请求编号、来源地址和 Clash 日志确认实际路径。
 
+测试 VPN 的 IPv6 Fake-IP 时，在设置中打开「启用 IPv6」和「启用 Fake IP」，并将配置中的 `dns.fake-ip-range6` 与「流量测试」中的预期 IPv6 网段设为同一地址池，例如 `fdfe:dcba:9876::1/64`。探针通过时会显示分配的 IPv6 地址和协商的 TLS 版本。
+
 图标 *wind* 来自 [loading.io](https://loading.io/icon/to8zzb)。
