@@ -28,37 +28,13 @@ chmod +x ksud
 ./ksud boot-patch -b "$image/ramdisk.img" --ramdisk --arch x86_64 -m kernelsu.ko -i ksuinit \
   --kmi android15-6.6 --allow-shell -o "$work" --out-name ramdisk.img
 echo "CLASH_TEST_RAMDISK=$work/ramdisk.img" >> "$GITHUB_ENV"
+echo "CLASH_TEST_KSU_MANAGER=$work/manager.apk" >> "$GITHUB_ENV"
 
 echo no | avdmanager create avd --name "$CLASH_TEST_AVD" --package "$package" --device pixel_6
 "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx "$CLASH_TEST_AVD"
-# The kernel can recreate /dev/kvm between the seed boot and the probe boot.
 printf 'KERNEL=="kvm", OWNER="%s", GROUP="kvm", MODE="0660", OPTIONS+="static_node=kvm"\n' "$(id -un)" \
   | sudo tee /etc/udev/rules.d/99-clash-emulator-kvm.rules >/dev/null
 sudo udevadm control --reload-rules
 sudo udevadm trigger --name-match=kvm
 sudo udevadm settle
 test -r /dev/kvm && test -w /dev/kvm
-export ANDROID_SERIAL=emulator-5554
-adb start-server
-"$ANDROID_HOME/emulator/emulator" -avd "$CLASH_TEST_AVD" -ramdisk "$work/ramdisk.img" -port 5554 \
-  -no-snapshot -no-audio -no-boot-anim -no-window -gpu swiftshader_indirect >boot.log 2>&1 &
-pid=$!
-shutdown() {
-  adb -s "$ANDROID_SERIAL" emu kill >/dev/null 2>&1 || kill "$pid" 2>/dev/null || true
-  wait "$pid" || true
-}
-trap shutdown EXIT
-if ! timeout 240 bash -c 'adb wait-for-device && until [[ $(adb shell getprop sys.boot_completed | tr -d "\r") == 1 ]]; do sleep 1; done'; then
-  tail -n 25 boot.log
-  exit 1
-fi
-adb install --abi x86_64 manager.apk
-adb install --abi x86_64 "$GITHUB_WORKSPACE/app/build/outputs/apk/debug/app-debug.apk"
-adb shell wm size 1080x2400
-adb shell wm density 420
-adb shell input keyevent KEYCODE_WAKEUP
-adb shell wm dismiss-keyguard
-adb shell svc power stayon true
-adb shell am start -W -n me.weishu.kernelsu/.ui.MainActivity
-python3 "$GITHUB_WORKSPACE/.github/emulator/grant.py"
-adb shell sync

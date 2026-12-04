@@ -17,6 +17,7 @@ import xml.etree.ElementTree as ET
 from contextlib import ExitStack, contextmanager
 
 from clash_ui import ClashUi
+from ksu_manager import authorize
 
 ROOT = Path(__file__).resolve().parents[2]
 CLASH = "rs.clash.android.dev"
@@ -77,6 +78,17 @@ class Device:
     def root(self, *args):
         return self.shell("su", "0", *args)
 
+    def install(self, apk, *options):
+        for attempt in range(2):
+            try:
+                self.adb("install", "-r", *options, apk, timeout=120)
+                return
+            except RuntimeError as error:
+                # adbd may restart during a streamed install on the first boot.
+                if attempt or "INSTALL_" in str(error):
+                    raise
+                self.adb("wait-for-device", timeout=120)
+
 
 @contextmanager
 def emulator(sdk, directory):
@@ -111,17 +123,27 @@ def emulator(sdk, directory):
                 with connection.makefile("rb") as stream:
                     port = int(stream.read(16).strip())
             device = Device(adb, f"emulator-{port}")
-            device.adb("wait-for-device", timeout=120)
-            wait_for(lambda: device.shell("getprop", "sys.boot_completed") == "1", "Android boot", 180)
+            def booted():
+                if process.poll() is not None:
+                    raise RuntimeError(f"Emulator exited during boot; see {log.name}")
+                # adbd can disconnect and reconnect during the first boot of a new AVD.
+                probe = subprocess.run([*device.command, "shell", "getprop", "sys.boot_completed"],
+                                       capture_output=True, timeout=30)
+                return probe.returncode == 0 and probe.stdout.strip() == b"1"
+
+            wait_for(booted, "Android boot", 240)
             if device.adb("emu", "avd", "name").splitlines()[0] != name:
                 raise RuntimeError("Unexpected AVD name")
             try:
                 yield device
             except Exception:
-                (directory / "logcat.txt").write_text(
-                    device.shell("logcat", "-d", "-t", "4000", "-s", "AndroidRuntime:E", "TestRunner:E", "ClashTproxy:E", "clash:E"),
-                    encoding="utf-8",
-                )
+                try:
+                    (directory / "logcat.txt").write_text(
+                        device.shell("logcat", "-d", "-t", "4000", "-s", "AndroidRuntime:E", "TestRunner:E", "ClashTproxy:E", "clash:E"),
+                        encoding="utf-8",
+                    )
+                except (RuntimeError, subprocess.TimeoutExpired) as diagnostic:
+                    print(f"Could not collect logcat: {diagnostic}", file=sys.stderr)
                 raise
         finally:
             if device is not None:
@@ -154,15 +176,21 @@ def echo_server(directory, family, address):
 
 def prepare(device):
     abi = device.shell("getprop", "ro.product.cpu.abi")
-    device.adb("install", "-r", "--abi", abi, ROOT / "app/build/outputs/apk/debug/app-debug.apk")
-    device.adb("install", "-r", ROOT / "traffic-test/build/outputs/apk/debug/traffic-test-debug.apk")
-    device.adb("install", "-r", ROOT / "traffic-test/build/outputs/apk/androidTest/debug/traffic-test-debug-androidTest.apk")
+    device.install(ROOT / "app/build/outputs/apk/debug/app-debug.apk", "--abi", abi)
     # Only the read-only AVD overlay is changed. Preserve the pre-authorized app UID.
     device.shell("pm", "clear", CLASH)
     device.shell("pm", "grant", CLASH, "android.permission.POST_NOTIFICATIONS")
     device.shell("cmd", "locale", "set-app-locales", CLASH, "--locales", "en-US")
+    device.shell("input", "keyevent", "KEYCODE_WAKEUP")
+    device.shell("wm", "dismiss-keyguard")
+    device.shell("svc", "power", "stayon", "true")
+    manager = os.environ.get("CLASH_TEST_KSU_MANAGER")
+    if manager:
+        authorize(device, manager, CLASH, abi)
     if device.shell("run-as", CLASH, "su", "-c", "id -u") != "0":
-        raise RuntimeError(f"KernelSU must grant {CLASH} root in the base AVD")
+        raise RuntimeError(f"KernelSU must grant {CLASH} root in the test AVD")
+    device.install(ROOT / "traffic-test/build/outputs/apk/debug/traffic-test-debug.apk")
+    device.install(ROOT / "traffic-test/build/outputs/apk/androidTest/debug/traffic-test-debug-androidTest.apk")
     module = "/data/local/tmp/clash-test-module.zip"
     device.adb("push", ROOT / "build/kernelsu/clash-android-tproxy.zip", module)
     device.root("/data/adb/ksud", "module", "install", module)
@@ -176,9 +204,6 @@ def prepare(device):
                            f'<map><string name="profile_path">{private}/files/matrix.yaml</string></map>')]:
         device.shell("run-as", CLASH, "mkdir", "-p", path.split("/")[0])
         device.shell("run-as", CLASH, "sh", "-c", f"cat > {path}", input=contents.encode())
-    device.shell("input", "keyevent", "KEYCODE_WAKEUP")
-    device.shell("wm", "dismiss-keyguard")
-    device.shell("svc", "power", "stayon", "true")
     device.shell("am", "start", "-W", "-n", f"{CLASH}/rs.clash.android.MainActivity")
 
 
