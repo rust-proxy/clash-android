@@ -17,6 +17,7 @@ import xml.etree.ElementTree as ET
 from contextlib import ExitStack, contextmanager
 
 from clash_ui import ClashUi
+from ksu_manager import authorize
 
 ROOT = Path(__file__).resolve().parents[2]
 CLASH = "rs.clash.android.dev"
@@ -155,14 +156,20 @@ def echo_server(directory, family, address):
 def prepare(device):
     abi = device.shell("getprop", "ro.product.cpu.abi")
     device.adb("install", "-r", "--abi", abi, ROOT / "app/build/outputs/apk/debug/app-debug.apk")
-    device.adb("install", "-r", ROOT / "traffic-test/build/outputs/apk/debug/traffic-test-debug.apk")
-    device.adb("install", "-r", ROOT / "traffic-test/build/outputs/apk/androidTest/debug/traffic-test-debug-androidTest.apk")
     # Only the read-only AVD overlay is changed. Preserve the pre-authorized app UID.
     device.shell("pm", "clear", CLASH)
     device.shell("pm", "grant", CLASH, "android.permission.POST_NOTIFICATIONS")
     device.shell("cmd", "locale", "set-app-locales", CLASH, "--locales", "en-US")
+    device.shell("input", "keyevent", "KEYCODE_WAKEUP")
+    device.shell("wm", "dismiss-keyguard")
+    device.shell("svc", "power", "stayon", "true")
+    manager = os.environ.get("CLASH_TEST_KSU_MANAGER")
+    if manager:
+        authorize(device, manager, CLASH, abi)
     if device.shell("run-as", CLASH, "su", "-c", "id -u") != "0":
-        raise RuntimeError(f"KernelSU must grant {CLASH} root in the base AVD")
+        raise RuntimeError(f"KernelSU must grant {CLASH} root in the test AVD")
+    device.adb("install", "-r", ROOT / "traffic-test/build/outputs/apk/debug/traffic-test-debug.apk")
+    device.adb("install", "-r", ROOT / "traffic-test/build/outputs/apk/androidTest/debug/traffic-test-debug-androidTest.apk")
     module = "/data/local/tmp/clash-test-module.zip"
     device.adb("push", ROOT / "build/kernelsu/clash-android-tproxy.zip", module)
     device.root("/data/adb/ksud", "module", "install", module)
@@ -176,9 +183,6 @@ def prepare(device):
                            f'<map><string name="profile_path">{private}/files/matrix.yaml</string></map>')]:
         device.shell("run-as", CLASH, "mkdir", "-p", path.split("/")[0])
         device.shell("run-as", CLASH, "sh", "-c", f"cat > {path}", input=contents.encode())
-    device.shell("input", "keyevent", "KEYCODE_WAKEUP")
-    device.shell("wm", "dismiss-keyguard")
-    device.shell("svc", "power", "stayon", "true")
     device.shell("am", "start", "-W", "-n", f"{CLASH}/rs.clash.android.MainActivity")
 
 
