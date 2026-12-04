@@ -287,6 +287,14 @@ jobs:
       - uses: taiki-e/install-action@v2.90.11
         with:
           tool: just,uv
+      - name: Open Upterm for a debug re-run
+        if: github.run_attempt != '1' && runner.debug == '1'
+        uses: owenthereal/action-upterm@6c2d60e09009f59cb4c45c88767c78701f14d121 # v2.8.1
+        with:
+          limit-access-to-actor: true
+          detached: true
+          wait-timeout-minutes: 15
+          upterm-version: v0.41.1
       - name: Prepare disposable API 35 KernelSU AVD
         run: bash .github/emulator/prepare.sh
       - name: Run all eight traffic combinations
