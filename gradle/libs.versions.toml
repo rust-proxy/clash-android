@@ -1,10 +1,9 @@
 [versions]
-# BoM 35 raises the Crashlytics NDK minimum to API 24. The app supports API 23.
-firebaseBom = "34.19.0"
+firebaseBom = "35.2.0"
 googleServices = "4.6.0"
 crashlyticsPlugin = "3.0.8"
 agp = "9.5.3"
-kotlin = "2.4.21"
+kotlin = "2.5.0"
 rust-android-gradle = "0.12.0"
 coreKtx = "1.19.1"
 junit = "4.13.2"
@@ -14,16 +13,13 @@ junitVersion = "1.3.0"
 espressoCore = "3.7.0"
 lifecycleRuntimeKtx = "2.11.1"
 activityCompose = "1.13.0"
-# Compose UI 1.13 requires API 24. Keep the API 23 compatible BOM and runtime together.
-composeBom = "2026.09.00"
+composeBom = "2026.12.00"
 androidx-appcompat = "1.8.0"
-runtime = "1.12.1"
 composeDestinations = "2.3.0"
-ksp-plugin = "2.3.14"
+ksp-plugin = "2.3.15"
 ktlint = "14.2.0"
 compose = "1.7.8"
-material3 = "1.4.0"
-ktlint-compose = "0.6.8"
+ktlint-compose = "0.6.10"
 
 [libraries]
 firebase-bom = { module = "com.google.firebase:firebase-bom", version.ref = "firebaseBom" }
@@ -34,8 +30,8 @@ androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = 
 androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "androidx-appcompat" }
 androidx-lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "lifecycleRuntimeKtx" }
 
-androidx-runtime = { module = "androidx.compose.runtime:runtime", version.ref = "runtime" }
-androidx-runtime-livedata = { module = "androidx.compose.runtime:runtime-livedata", version.ref = "runtime" }
+androidx-runtime = { module = "androidx.compose.runtime:runtime" }
+androidx-runtime-livedata = { module = "androidx.compose.runtime:runtime-livedata" }
 
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serializationJson" }
@@ -61,7 +57,6 @@ compose-destinations-core = { group = "io.github.raamcosta.compose-destinations"
 compose-destinations-ksp = { group = "io.github.raamcosta.compose-destinations", name="ksp", version.ref = "composeDestinations" }
 
 ktlint-compose-rules = { group = "io.nlopez.compose.rules", name = "ktlint", version.ref = "ktlint-compose" }
-androidx-compose-material3 = { group = "androidx.compose.material3", name = "material3", version.ref = "material3" }
 
 # Android component of `rustls-platform-verifier`. Deliberately version-less:
 # app/build.gradle.kts pins it to the `rustls-platform-verifier-android` crate

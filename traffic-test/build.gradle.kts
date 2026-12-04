@@ -6,7 +6,12 @@ plugins {
 
 android {
 	namespace = "rs.clash.traffictest"
-	compileSdk = 37
+	compileSdk {
+		version =
+			release(providers.gradleProperty("clashCompileSdk").get().toInt()) {
+				minorApiLevel = providers.gradleProperty("clashCompileSdkMinor").get().toInt()
+			}
+	}
 	buildToolsVersion = rootProject.extra["buildToolsVersion"] as String
 	defaultConfig {
 		applicationId = "rs.clash.traffictest"

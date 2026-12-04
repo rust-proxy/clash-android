@@ -10,13 +10,17 @@ plugins {
 
 android {
     namespace = "rs.clash.android.ffi"
-    compileSdk = 37
+	compileSdk {
+		version =
+			release(providers.gradleProperty("clashCompileSdk").get().toInt()) {
+				minorApiLevel = providers.gradleProperty("clashCompileSdkMinor").get().toInt()
+			}
+	}
 
 	ndkVersion = providers.gradleProperty("clashNdkVersion").get()
     buildToolsVersion = rootProject.extra["buildToolsVersion"] as String
     defaultConfig {
-        minSdk = 23
-		compileSdk = 37
+        minSdk = providers.gradleProperty("clashMinSdk").get().toInt()
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -40,6 +44,7 @@ dependencies {
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)
+    implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.runtime)
     //noinspection Aligned16KB,UseTomlInstead
     implementation("net.java.dev.jna:jna:5.19.1@aar")

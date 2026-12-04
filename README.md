@@ -1,6 +1,6 @@
 # Clash Android
 
-Clash Android 是基于 clash-rs 的 Android 代理客户端，支持 Android 6.0（API 23）及以上版本。VPN 模式支持分应用代理。安装 KernelSU 模块后，可用 TPROXY 代理设备的 TCP 和 UDP 流量，并保留系统 VPN 槽位。
+Clash Android 是基于 clash-rs 的 Android 代理客户端，支持 Android 7.0（API 24）及以上版本。VPN 模式支持分应用代理。安装 KernelSU 模块后，可用 TPROXY 代理设备的 TCP 和 UDP 流量，并保留系统 VPN 槽位。
 
 ## 下载
 

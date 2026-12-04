@@ -138,8 +138,8 @@ fun ProfileCard(
 	onActivate: () -> Unit,
 	onDelete: () -> Unit,
 	onRename: (String) -> Unit,
-	onUpdate: (() -> Unit)? = null,
 	modifier: Modifier = Modifier,
+	onUpdate: (() -> Unit)? = null,
 ) {
 	val menu = remember { mutableStateOf<ProfileCardMenu?>(null) }
 	val newName = remember { mutableStateOf(profile.name) }

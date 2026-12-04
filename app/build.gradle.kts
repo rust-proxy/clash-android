@@ -39,19 +39,21 @@ val kernelSuTargets =
 	mapOf("arm64-v8a" to "aarch64-linux-android", "armeabi-v7a" to "armv7-linux-androideabi", "x86_64" to "x86_64-linux-android")
 val kernelSuCargoDir = CargoWorkspace.targetDirectory(providers, kernelSuSource)
 val phoneArm64 = providers.gradleProperty("phoneArm64").map(String::toBoolean).getOrElse(false)
+val clashMinSdk = providers.gradleProperty("clashMinSdk").get().toInt()
 val kernelSuLaunchers =
 	kernelSuTargets.mapValues { (abi, triple) ->
 		tasks.register<Exec>("buildKernelSuLauncher" + triple.substringBefore('-').replaceFirstChar { it.uppercase() }) {
 			workingDir(kernelSuSource)
 			inputs.files(kernelSuSource.asFileTree.matching { include("Cargo.toml", "Cargo.lock", "src/**") })
 			inputs.property("ndkVersion", providers.gradleProperty("clashNdkVersion"))
+			inputs.property("minSdk", clashMinSdk)
 			val launcher = layout.buildDirectory.file("kernelsu-launchers/$abi/clash-tproxy")
 			val cargoLauncher = kernelSuCargoDir.map { it.resolve("$triple/release/clash-tproxy") }
 			inputs.property("cargoTargetDirectory", kernelSuCargoDir.map { it.absolutePath })
 			outputs.file(launcher)
 			val ndkDirectory = androidComponents.sdkComponents.ndkDirectory.get()
 			environment("ANDROID_NDK_HOME", ndkDirectory.asFile.absolutePath)
-			commandLine("cargo", "ndk", "--platform", "23", "-t", abi)
+			commandLine("cargo", "ndk", "--platform", clashMinSdk.toString(), "-t", abi)
 			args("rustc", "--release", "--locked")
 			args("--", "-C", "link-arg=-Wl,-z,max-page-size=16384")
 			doLast {
@@ -173,10 +175,15 @@ android {
 	val keystore = env("KEYSTORE_FILE")
 
 	namespace = "rs.clash.android"
-	compileSdk = 37
+	compileSdk {
+		version =
+			release(providers.gradleProperty("clashCompileSdk").get().toInt()) {
+				minorApiLevel = providers.gradleProperty("clashCompileSdkMinor").get().toInt()
+			}
+	}
 	defaultConfig {
 		applicationId = "rs.clash.android"
-		minSdk = 23
+		minSdk = clashMinSdk
 		targetSdk = 37
 		versionCode = verCode
 		versionName = verName
@@ -276,7 +283,6 @@ dependencies {
 	implementation(libs.androidx.ui)
 	implementation(libs.androidx.ui.graphics)
 	implementation(libs.androidx.ui.tooling.preview)
-	implementation(libs.androidx.compose.material3)
 	implementation(libs.androidx.material3)
 	implementation(libs.androidx.material3.adaptive)
 	implementation(libs.androidx.material3.navigation.suite)

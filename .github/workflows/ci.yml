@@ -56,8 +56,14 @@ jobs:
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
 
-      - name: Setup Android NDK
+      - name: Setup Android SDK and NDK
         run: |
+          sdk=$(sed -n 's/^clashCompileSdk=//p' gradle.properties)
+          minor=$(sed -n 's/^clashCompileSdkMinor=//p' gradle.properties)
+          platform="android-${sdk:?Missing clashCompileSdk}.${minor:?Missing clashCompileSdkMinor}"
+          if [[ ! -f "$ANDROID_HOME/platforms/$platform/android.jar" ]]; then
+            sdkmanager "platforms;$platform"
+          fi
           revision=$(sed -n 's/^clashNdkVersion=//p' gradle.properties)
           : "${revision:?Missing clashNdkVersion in gradle.properties}"
           ndk="$ANDROID_HOME/ndk/$revision"

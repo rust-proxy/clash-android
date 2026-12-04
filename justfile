@@ -2,14 +2,16 @@
 [script('sh')]
 generate-bindings *cargo_args:
   set -eu
+  android_api=$(sed -n 's/^clashMinSdk=//p' gradle.properties | tr -d '\r')
+  test -n "$android_api"
   cd uniffi
   bindings_libs=$(mktemp -d)
   trap 'rm -rf "$bindings_libs"' EXIT
   (
-    ndk_env=$(cargo ndk-env -t arm64-v8a --platform 23)
+    ndk_env=$(cargo ndk-env -t arm64-v8a --platform "$android_api")
     eval "$ndk_env"
-    cargo ndk -t arm64-v8a --platform 23 -o "$bindings_libs" build "$@" -p clash-android-ffi \
-      --config "target.aarch64-linux-android.rustflags=['-Lnative=$CARGO_NDK_SYSROOT_LIBS_PATH/23','-Lnative=$CARGO_NDK_SYSROOT_LIBS_PATH']"
+    cargo ndk -t arm64-v8a --platform "$android_api" -o "$bindings_libs" build "$@" -p clash-android-ffi \
+      --config "target.aarch64-linux-android.rustflags=['-Lnative=$CARGO_NDK_SYSROOT_LIBS_PATH/$android_api','-Lnative=$CARGO_NDK_SYSROOT_LIBS_PATH']"
   )
   cargo run "$@" -p uniffi-bindgen generate \
     --library "$bindings_libs/arm64-v8a/libclash_android_ffi.so" \
