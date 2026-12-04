@@ -7,6 +7,7 @@ mkdir -p "$work"
 cd "$work"
 image="$ANDROID_HOME/system-images/android-35/google_apis_playstore/x86_64"
 package='system-images;android-35;google_apis_playstore;x86_64'
+export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
 sdkmanager "emulator" "$package"
 # KernelSU's module is built for the kernel in revision 9 of this image.
 echo "a204606cf2f458540c5437e9ba804b5012acf0a2916d00f099a03e1e553e697e  $image/kernel-ranchu" | sha256sum -c -
