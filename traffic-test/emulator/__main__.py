@@ -78,6 +78,17 @@ class Device:
     def root(self, *args):
         return self.shell("su", "0", *args)
 
+    def install(self, apk, *options):
+        for attempt in range(2):
+            try:
+                self.adb("install", "-r", *options, apk, timeout=120)
+                return
+            except RuntimeError as error:
+                # adbd may restart during a streamed install on the first boot.
+                if attempt or "INSTALL_" in str(error):
+                    raise
+                self.adb("wait-for-device", timeout=120)
+
 
 @contextmanager
 def emulator(sdk, directory):
@@ -112,17 +123,27 @@ def emulator(sdk, directory):
                 with connection.makefile("rb") as stream:
                     port = int(stream.read(16).strip())
             device = Device(adb, f"emulator-{port}")
-            device.adb("wait-for-device", timeout=120)
-            wait_for(lambda: device.shell("getprop", "sys.boot_completed") == "1", "Android boot", 180)
+            def booted():
+                if process.poll() is not None:
+                    raise RuntimeError(f"Emulator exited during boot; see {log.name}")
+                # adbd can disconnect and reconnect during the first boot of a new AVD.
+                probe = subprocess.run([*device.command, "shell", "getprop", "sys.boot_completed"],
+                                       capture_output=True, timeout=30)
+                return probe.returncode == 0 and probe.stdout.strip() == b"1"
+
+            wait_for(booted, "Android boot", 240)
             if device.adb("emu", "avd", "name").splitlines()[0] != name:
                 raise RuntimeError("Unexpected AVD name")
             try:
                 yield device
-            except Exception:
-                (directory / "logcat.txt").write_text(
-                    device.shell("logcat", "-d", "-t", "4000", "-s", "AndroidRuntime:E", "TestRunner:E", "ClashTproxy:E", "clash:E"),
-                    encoding="utf-8",
-                )
+            except Exception as error:
+                try:
+                    (directory / "logcat.txt").write_text(
+                        device.shell("logcat", "-d", "-t", "4000", "-s", "AndroidRuntime:E", "TestRunner:E", "ClashTproxy:E", "clash:E"),
+                        encoding="utf-8",
+                    )
+                except (RuntimeError, subprocess.TimeoutExpired) as diagnostic:
+                    error.add_note(f"Could not collect logcat: {diagnostic}")
                 raise
         finally:
             if device is not None:
@@ -155,7 +176,7 @@ def echo_server(directory, family, address):
 
 def prepare(device):
     abi = device.shell("getprop", "ro.product.cpu.abi")
-    device.adb("install", "-r", "--abi", abi, ROOT / "app/build/outputs/apk/debug/app-debug.apk")
+    device.install(ROOT / "app/build/outputs/apk/debug/app-debug.apk", "--abi", abi)
     # Only the read-only AVD overlay is changed. Preserve the pre-authorized app UID.
     device.shell("pm", "clear", CLASH)
     device.shell("pm", "grant", CLASH, "android.permission.POST_NOTIFICATIONS")
@@ -168,8 +189,8 @@ def prepare(device):
         authorize(device, manager, CLASH, abi)
     if device.shell("run-as", CLASH, "su", "-c", "id -u") != "0":
         raise RuntimeError(f"KernelSU must grant {CLASH} root in the test AVD")
-    device.adb("install", "-r", ROOT / "traffic-test/build/outputs/apk/debug/traffic-test-debug.apk")
-    device.adb("install", "-r", ROOT / "traffic-test/build/outputs/apk/androidTest/debug/traffic-test-debug-androidTest.apk")
+    device.install(ROOT / "traffic-test/build/outputs/apk/debug/traffic-test-debug.apk")
+    device.install(ROOT / "traffic-test/build/outputs/apk/androidTest/debug/traffic-test-debug-androidTest.apk")
     module = "/data/local/tmp/clash-test-module.zip"
     device.adb("push", ROOT / "build/kernelsu/clash-android-tproxy.zip", module)
     device.root("/data/adb/ksud", "module", "install", module)

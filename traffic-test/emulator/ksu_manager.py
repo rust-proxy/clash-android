@@ -25,7 +25,7 @@ def tap(shell, node):
 
 def authorize(device, apk, package, abi):
     shell = device.shell
-    device.adb("install", "-r", "--abi", abi, apk)
+    device.install(apk, "--abi", abi)
     shell("wm", "size", "1080x2400")
     shell("wm", "density", "420")
     shell("am", "start", "-W", "-n", f"{MANAGER}/.ui.MainActivity")
