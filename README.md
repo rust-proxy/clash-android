@@ -25,7 +25,7 @@ Clash Android 是基于 clash-rs 的 Android 代理客户端，支持 Android 7.
 ### DNS、IPv6 与 fwmark 说明
 
 - 「接管系统 DNS」默认将非回环单播的 TCP/UDP 53 流量交给 Clash DNS。严格私人 DNS 和应用内 DoH 走各自的加密通道。
-- 启用 IPv6 需要系统内核支持 IPv6 TPROXY。
+- 关闭 IPv6 时，TPROXY 会阻断普通应用的对外 IPv6 流量，IPv4 仍由 Clash 处理。停止代理后会移除阻断规则。启用 IPv6 需要系统内核支持 IPv6 TPROXY。
 - 模块占用 fwmark 第 28 位（`0x10000000`）。请确保系统和其他模块未占用该位，并为出站 `routing-mark` 避开该位。
 - 运行统计与网络诊断可在 KernelSU 管理器的模块 WebUI 中查看。
 
@@ -58,6 +58,8 @@ Clash Android 是基于 clash-rs 的 Android 代理客户端，支持 Android 7.
 2. 先关闭代理，以默认目标 `10.0.2.2:39007` 测试 TCP、UDP 和系统 DNS。
 3. 将「流量测试」纳入代理范围，启动代理后再次测试。
 4. 验证远端节点时，将目标改为该节点可达的回显服务，结合请求编号、来源地址和 Clash 日志确认实际路径。
+
+测试 TPROXY 的 IPv6 阻断时，在宿主机另开终端运行 `python traffic-test/echo_server.py --bind ::1`。在支持宿主别名 `fec0::2` 的模拟器上，先停止代理，用「流量测试」确认该地址的 TCP 和 UDP 均能回显。关闭「启用 IPv6」并启动 TPROXY 后，两项均应失败，IPv4 目标 `10.0.2.2` 的两项仍应通过。停止代理后，IPv6 回显应恢复。
 
 测试 VPN 的 IPv6 Fake-IP 时，在设置中打开「启用 IPv6」和「启用 Fake IP」，并将配置中的 `dns.fake-ip-range6` 与「流量测试」中的预期 IPv6 网段设为同一地址池，例如 `fdfe:dcba:9876::1/64`。探针通过时会显示分配的 IPv6 地址和协商的 TLS 版本。
 

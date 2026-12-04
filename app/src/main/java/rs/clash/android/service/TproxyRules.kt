@@ -95,10 +95,27 @@ internal class TproxyRules(
 	) {
 		check(phase == Phase.Clean)
 		phase = Phase.Changing
+		val ipv6 = config.getBoolean("ipv6")
+		if (!ipv6) blockIpv6(uid)
 		installFamily(false, config, uid)
-		if (config.getBoolean("ipv6")) installFamily(true, config, uid)
+		if (ipv6) installFamily(true, config, uid)
 		phase = Phase.Installed
 		save()
+	}
+
+	private fun blockIpv6(uid: Int) {
+		val xt = listOf("/system/bin/ip6tables", "-w", "5", "-t", "filter")
+		val chain = "CLASHRS_BLOCK6"
+		check(command(xt + "-S").lineSequence().none { it == "-N $chain" }) { "IPv6 filter chain already in use" }
+		change(xt + listOf("-N", chain), xt + listOf("-X", chain))
+		// Keep the app and native core's upstream sockets outside interception.
+		val app = listOf(chain, "-m", "owner", "--uid-owner", uid.toString(), "-j", "RETURN")
+		change(xt + "-A" + app, xt + "-D" + app)
+		// Match userspace sockets so kernel traffic such as Neighbor Discovery can still run.
+		val block = listOf(chain, "-m", "owner", "--uid-owner", "0-4294967294", "!", "--gid-owner", uid.toString(), "-j", "REJECT")
+		change(xt + "-A" + block, xt + "-D" + block)
+		val hook = listOf("!", "-o", "lo", "-j", chain)
+		change(xt + listOf("-I", "OUTPUT", "1") + hook, xt + listOf("-D", "OUTPUT") + hook)
 	}
 
 	private fun installFamily(
