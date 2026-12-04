@@ -2,8 +2,14 @@
 set -euo pipefail
 
 # A fresh hosted VM owns this AVD and its adb server.
+sudo apt-get update -qq
+sudo apt-get install -y --no-install-recommends tmate
+tmate -V
+
 work="$RUNNER_TEMP/clash-ksu"
-mkdir -p "$work"
+export ANDROID_AVD_HOME="$work/avd"
+mkdir -p "$ANDROID_AVD_HOME"
+echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
 cd "$work"
 image="$ANDROID_HOME/system-images/android-35/google_apis_playstore/x86_64"
 package='system-images;android-35;google_apis_playstore;x86_64'
@@ -28,6 +34,7 @@ chmod +x ksud
 echo "CLASH_TEST_RAMDISK=$work/ramdisk.img" >> "$GITHUB_ENV"
 
 echo no | avdmanager create avd --name "$CLASH_TEST_AVD" --package "$package" --device pixel_6
+"$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx "$CLASH_TEST_AVD"
 sudo setfacl -m "u:$(id -un):rw" /dev/kvm
 export ANDROID_SERIAL=emulator-5554
 adb start-server
