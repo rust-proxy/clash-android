@@ -55,7 +55,7 @@ opt-level = 3
 [patch.crates-io]
 # The custom-runtime-builder branch supplies set_runtime_builder for Android.
 async-compat = { git = "https://github.com/element-hq/async-compat", rev = "5a27c8b290f1f1dcfc0c4ec22c464e38528aa591" }
-rustls = { git = "https://github.com/Watfaq/rustls.git", branch = "watfaq/0.23.45" }
+rustls = { git = "https://github.com/Watfaq/rustls.git", branch = "watfaq/0.23.46" }
 tokio-rustls = { git = "https://github.com/Watfaq/tokio-rustls.git", branch = "watfaq/0.26.4" }
 # Match clash-rs's Tailscale API and mobile network monitor fixes.
 tailscale = { git = "https://github.com/tailscale/tailscale-rs.git", rev = "9f7cec0447" }

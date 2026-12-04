@@ -3,17 +3,18 @@
 firebaseBom = "34.19.0"
 googleServices = "4.6.0"
 crashlyticsPlugin = "3.0.8"
-agp = "9.5.1"
+agp = "9.5.3"
 kotlin = "2.4.21"
-rust-android-gradle = "0.11.1"
+rust-android-gradle = "0.12.0"
 coreKtx = "1.19.1"
 junit = "4.13.2"
 coroutines = "1.11.0"
-serializationJson = "1.7.3"
+serializationJson = "1.13.0"
 junitVersion = "1.3.0"
 espressoCore = "3.7.0"
-lifecycleRuntimeKtx = "2.11.0"
+lifecycleRuntimeKtx = "2.11.1"
 activityCompose = "1.13.0"
+# Compose UI 1.13 requires API 24. Keep the API 23 compatible BOM and runtime together.
 composeBom = "2026.09.00"
 androidx-appcompat = "1.8.0"
 runtime = "1.12.1"
@@ -28,7 +29,7 @@ ktlint-compose = "0.6.8"
 firebase-bom = { module = "com.google.firebase:firebase-bom", version.ref = "firebaseBom" }
 firebase-analytics = { module = "com.google.firebase:firebase-analytics" }
 firebase-crashlytics-ndk = { module = "com.google.firebase:firebase-crashlytics-ndk" }
-protobuf-lite = { module = "com.google.protobuf:protobuf-javalite", version = "4.33.5" }
+protobuf-lite = { module = "com.google.protobuf:protobuf-javalite", version = "4.36.2" }
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
 androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "androidx-appcompat" }
 androidx-lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "lifecycleRuntimeKtx" }

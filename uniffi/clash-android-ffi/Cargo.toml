@@ -46,7 +46,7 @@ tokio-stream = "0.1"
 urlencoding = "2"
 
 # Keep the uTLS fork selected even when crates.io publishes a newer patch.
-rustls = { version = "=0.23.45", default-features = false, features = ["std", "aws-lc-rs"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["std", "aws-lc-rs"] }
 rustls-platform-verifier = "0.7.1"
 tokio-util = { version = "0.7", features = ["rt"] }
 tikv-jemallocator = { version = "0.7", optional = true }
@@ -63,8 +63,8 @@ hyper-rustls = { version = "0.27", features = ["rustls-platform-verifier", "http
 
 [dependencies.clash-lib]
 package = "clash-lib"
-branch = "android"
-git = "https://github.com/rust-proxy/clash-rs.git"
+branch = "andorid"
+git = "https://github.com/ibigbug/clash-rs.git"
 features = [
     "tuic",
     "naive-static",
