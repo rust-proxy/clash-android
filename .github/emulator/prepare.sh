@@ -2,10 +2,6 @@
 set -euo pipefail
 
 # A fresh hosted VM owns this AVD and its adb server.
-sudo apt-get update -qq
-sudo apt-get install -y --no-install-recommends tmate
-tmate -V
-
 work="$RUNNER_TEMP/clash-ksu"
 export ANDROID_AVD_HOME="$work/avd"
 mkdir -p "$ANDROID_AVD_HOME"
