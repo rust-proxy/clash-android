@@ -3,7 +3,9 @@ set -euo pipefail
 
 # A fresh hosted VM owns this AVD and its adb server.
 work="$RUNNER_TEMP/clash-ksu"
-mkdir -p "$work"
+export ANDROID_AVD_HOME="$work/avd"
+mkdir -p "$ANDROID_AVD_HOME"
+echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
 cd "$work"
 image="$ANDROID_HOME/system-images/android-35/google_apis_playstore/x86_64"
 package='system-images;android-35;google_apis_playstore;x86_64'
@@ -28,7 +30,14 @@ chmod +x ksud
 echo "CLASH_TEST_RAMDISK=$work/ramdisk.img" >> "$GITHUB_ENV"
 
 echo no | avdmanager create avd --name "$CLASH_TEST_AVD" --package "$package" --device pixel_6
-sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+"$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx "$CLASH_TEST_AVD"
+# The kernel can recreate /dev/kvm between the seed boot and the probe boot.
+printf 'KERNEL=="kvm", OWNER="%s", GROUP="kvm", MODE="0660", OPTIONS+="static_node=kvm"\n' "$(id -un)" \
+  | sudo tee /etc/udev/rules.d/99-clash-emulator-kvm.rules >/dev/null
+sudo udevadm control --reload-rules
+sudo udevadm trigger --name-match=kvm
+sudo udevadm settle
+test -r /dev/kvm && test -w /dev/kvm
 export ANDROID_SERIAL=emulator-5554
 adb start-server
 "$ANDROID_HOME/emulator/emulator" -avd "$CLASH_TEST_AVD" -ramdisk "$work/ramdisk.img" -port 5554 \
