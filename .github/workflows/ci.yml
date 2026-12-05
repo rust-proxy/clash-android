@@ -81,8 +81,9 @@ jobs:
         with:
           tool: cargo-ndk,just,sccache
 
-      - name: Cache the local sccache directory
-        uses: actions/cache@v6.1.0
+      - name: Restore the shared compiler cache
+        id: sccache
+        uses: actions/cache/restore@v6.1.0
         with:
           path: ${{ env.SCCACHE_DIR }}
           key: android-sccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('uniffi/Cargo.lock', 'kernelsu/Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -170,6 +171,13 @@ jobs:
 
       - name: Show local compiler cache statistics
         run: sccache --show-stats
+
+      - name: Save the shared compiler cache on main
+        if: github.ref == 'refs/heads/main' && steps.sccache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: ${{ steps.sccache.outputs.cache-primary-key }}
 
       - name: Archive matching native symbols and R8 mapping
         if: github.event_name != 'pull_request'
