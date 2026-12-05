@@ -325,7 +325,18 @@ def baseline(device, logs, report, name):
         try:
             measure(device, case, logs)
             return
-        except AssertionError:
+        except AssertionError as error:
+            if name == "before" and "initialNetwork" not in case:
+                snapshot = {
+                    "failure": str(error), "probes":case["probes"],
+                    "wifi":device.shell("cmd","wifi","status")[:500],
+                    "default":[line for line in device.shell("dumpsys","connectivity").splitlines() if "Active default network:" in line],
+                    "v4":device.shell("ip","-4","route","show","table","all").splitlines()[:20],
+                    "v6":device.shell("ip","-6","route","show","table","all").splitlines()[:18],
+                    "policy":device.shell("cmd","netpolicy","get","restrict-background"),
+                }
+                case["initialNetwork"]=snapshot
+                print(json.dumps(snapshot), flush=True)
             if name != "before" or time.monotonic() >= deadline:
                 raise
             results = case["probes"]
