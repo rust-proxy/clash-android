@@ -312,20 +312,26 @@ def measure(device, case, logs):
 def baseline(device, logs, report, name):
     case = report[name] = dict(mode="off", ipv6=True, fakeIp=False)
     case["network"] = wait_network(device, "off")
-    if name == "before":
-        # Android can report boot complete before it installs a default route for apps.
-        def echo_endpoints_ready():
-            check = ("nc -w 2 10.0.2.2 39007 </dev/null && nc -w 2 fec0::2 39007 </dev/null "
-                     "&& echo ready")
-            return device.shell("run-as", TRAFFIC, "sh", "-c", f"({check}) 2>/dev/null || true") == "ready"
-
+    # A fresh AVD can reach sys.boot_completed before Android routes app traffic.
+    # Wait only for the initial unproxied probe. Every matrix case and the final
+    # restoration check must pass on their first measurement.
+    deadline = time.monotonic() + 120
+    while True:
         try:
-            wait_for(echo_endpoints_ready, "both unproxied echo endpoints", 120)
-        except RuntimeError as error:
-            wifi = device.shell("cmd", "wifi", "status")
-            routes = device.shell("ip", "route", "show", "table", "all")
-            raise RuntimeError(f"{error}\n{wifi}\n{routes}") from error
-    measure(device, case, logs)
+            measure(device, case, logs)
+            return
+        except AssertionError:
+            if name != "before" or time.monotonic() >= deadline:
+                raise
+            results = case["probes"]
+            transient = {"ConnectException", "NoRouteToHostException", "SocketException",
+                         "PortUnreachableException", "DnsException", "timeout"}
+            checks = [results[family][protocol] for family in ("v4", "v6") for protocol in ("tcp", "udp")]
+            checks.append(results["dns"])
+            if not any(check.get("error") in transient for check in checks):
+                raise
+            print("Waiting for the initial unproxied network", flush=True)
+            time.sleep(2)
 
 
 def check_settings(device, mode, ipv6, fake_ip):
