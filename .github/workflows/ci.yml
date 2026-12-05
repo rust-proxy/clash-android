@@ -20,8 +20,9 @@ env:
   AWS_LC_SYS_PREBUILT_NASM: "1"
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'workflow_dispatch' && github.run_id) || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.run_id) || github.ref }}
+  # Let an in-progress main publication finish before the next main run.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   build:
@@ -238,42 +239,18 @@ jobs:
           python3 .github/prepare-update.py app/build/outputs/apk/release/output-metadata.json output "$VERSION" CHANGELOG.md
           cp build/kernelsu/clash-android-tproxy.zip output/
 
-      - name: Create and publish release
-        if: github.event_name != 'pull_request'
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG_NAME: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest' }}
-        run: |
-          # Delete old latest release if creating a new latest release
-          if [ "$TAG_NAME" = "latest" ]; then
-            gh release delete "$TAG_NAME" --yes --cleanup-tag || true
-          fi
-
-          # Create draft release with changelog
-          if [[ "$TAG_NAME" == v* ]]; then
-            gh release create "$TAG_NAME" --draft --latest --title "$TAG_NAME"
-          else
-            gh release create "$TAG_NAME" --draft --title "测试构建"
-          fi
-
-          # Upload all package files
-          gh release upload "$TAG_NAME" output/*
-
-          # Upload LICENSE file
-          gh release upload "$TAG_NAME" LICENSE
-
-      - name: Publish release
-        if: github.event_name != 'pull_request'
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG_NAME: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest' }}
-        run: |
-          # Publish the release (change from draft to published)
-          if [[ "$TAG_NAME" == v* ]]; then
-            gh release edit "$TAG_NAME" --draft=false --latest --notes-file CHANGELOG.md
-          else
-            gh release edit "$TAG_NAME" --draft=false --prerelease --notes-file CHANGELOG.md
-          fi
+      - name: Stage files for publication
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-files
+          path: |
+            output/
+            CHANGELOG.md
+            LICENSE
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
 
   emulator:
     name: Android emulator traffic matrix
@@ -313,3 +290,30 @@ jobs:
           name: emulator-report-${{ github.sha }}-${{ github.run_attempt }}
           path: build/emulator-tests/*/results.json
           if-no-files-found: error
+
+  publish:
+    needs: [build, emulator]
+    if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      ((github.ref == 'refs/heads/main' && needs.emulator.result == 'success') ||
+       (startsWith(github.ref, 'refs/tags/v') && needs.emulator.result == 'skipped'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-files
+      - name: Publish tested prerelease or version tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --latest --title "$GITHUB_REF_NAME" --notes-file CHANGELOG.md output/* LICENSE
+          else
+            if gh release view latest >/dev/null; then
+              gh release delete latest --yes --cleanup-tag
+            fi
+            gh release create latest --target "$GITHUB_SHA" --prerelease --title "测试构建" --notes-file CHANGELOG.md output/* LICENSE
+          fi
