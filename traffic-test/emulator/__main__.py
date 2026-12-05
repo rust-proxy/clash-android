@@ -228,9 +228,14 @@ def network(device):
 def wait_network(device, mode, ipv6=False):
     vpn, tproxy = mode == "vpn", mode == "tproxy"
     wanted = dict(tun=vpn, tun4=vpn, tun6=vpn and ipv6, v4=tproxy, v6=tproxy and ipv6, block6=tproxy and not ipv6)
-    last = {}
+    last = None
     def ready():
-        last.update(network(device))
+        nonlocal last
+        try:
+            last = network(device)
+        except (RuntimeError, subprocess.TimeoutExpired) as error:
+            last = str(error)
+            return None
         return last if last == wanted else None
     try:
         return wait_for(ready, f"{mode} network")
