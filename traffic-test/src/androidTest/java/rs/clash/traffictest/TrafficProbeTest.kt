@@ -1,5 +1,6 @@
 package rs.clash.traffictest
 
+import android.net.DnsResolver
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -56,6 +57,8 @@ class TrafficProbeTest {
 			result.put("error", context.resources.getResourceEntryName(e.messageRes)).put("detail", context.getString(e.messageRes, *e.args))
 		} catch (e: java.io.IOException) {
 			result.put("error", e.javaClass.simpleName).put("detail", e.message)
+		} catch (e: DnsResolver.DnsException) {
+			result.put("error", e.javaClass.simpleName).put("detail", e.message).put("code", e.code)
 		}
 		return result.put("elapsedMs", SystemClock.elapsedRealtime() - start)
 	}

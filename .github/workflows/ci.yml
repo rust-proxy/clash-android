@@ -17,7 +17,6 @@ defaults:
 
 env:
   RUSTC_BOOTSTRAP: "1"
-  SCCACHE_GHA_ENABLED: "true"
   AWS_LC_SYS_PREBUILT_NASM: "1"
 
 concurrency:
@@ -27,6 +26,10 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      RUSTC_WRAPPER: sccache
+      SCCACHE_DIR: /tmp/sccache
+      SCCACHE_CACHE_SIZE: 2G
     
     steps:
       - name: Checkout code
@@ -74,12 +77,18 @@ jobs:
           echo "ANDROID_NDK_ROOT=$ndk" >> "$GITHUB_ENV"
           echo "ANDROID_NDK=$ndk" >> "$GITHUB_ENV"
 
-      - name: Setup sccache-cache
-        uses: mozilla-actions/sccache-action@v0.0.11
-
       - uses: taiki-e/install-action@v2.90.11
         with:
-          tool: cargo-ndk,just
+          tool: cargo-ndk,just,sccache
+
+      - name: Cache the local sccache directory
+        uses: actions/cache@v6.1.0
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: android-sccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('uniffi/Cargo.lock', 'kernelsu/Cargo.lock') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            android-sccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('uniffi/Cargo.lock', 'kernelsu/Cargo.lock') }}-
+            android-sccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.cachekey }}-
 
       - name: Build Rust workspaces with a shared Cargo target directory
         run: echo "CARGO_BUILD_TARGET_DIR=$RUNNER_TEMP/cargo-target" >> "$GITHUB_ENV"
@@ -99,8 +108,6 @@ jobs:
 
       - name: Generate Rust bindings
         if: steps.bindings.outputs.cache-hit != 'true'
-        env:
-          RUSTC_WRAPPER: sccache
         run: just generate-bindings --locked
 
       - name: Decode Keystore
@@ -120,10 +127,24 @@ jobs:
             echo "version=dev-$(git rev-parse --short HEAD)" >> $GITHUB_OUTPUT
           fi
 
-      - name: Build Debug APK
-        if: github.event_name == 'pull_request'
+      - name: Build emulator test packages
+        if: "!startsWith(github.ref, 'refs/tags/')"
         run: |
-          ./gradlew --build-cache app:assembleDebug
+          ./gradlew --build-cache :app:assembleDebug :app:packageKernelSuModule :traffic-test:assembleDebug :traffic-test:assembleDebugAndroidTest
+
+      - name: Pass test packages to the emulator
+        if: "!startsWith(github.ref, 'refs/tags/')"
+        uses: actions/upload-artifact@v7
+        with:
+          name: emulator-packages
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            build/kernelsu/clash-android-tproxy.zip
+            traffic-test/build/outputs/apk/debug/traffic-test-debug.apk
+            traffic-test/build/outputs/apk/androidTest/debug/traffic-test-debug-androidTest.apk
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
 
       - name: Build Release APKs
         if: github.event_name != 'pull_request'
@@ -146,6 +167,9 @@ jobs:
           # Check the actual APK against the unstripped Cargo outputs before uploading symbols.
           bash .github/verify-native-symbols.sh release
           ./gradlew :app:uploadCrashlyticsSymbolFileRelease
+
+      - name: Show local compiler cache statistics
+        run: sccache --show-stats
 
       - name: Archive matching native symbols and R8 mapping
         if: github.event_name != 'pull_request'
@@ -243,6 +267,41 @@ jobs:
             gh release edit "$TAG_NAME" --draft=false --prerelease --notes-file CHANGELOG.md
           fi
 
-
-
-
+  emulator:
+    name: Android emulator traffic matrix
+    needs: build
+    if: "!startsWith(github.ref, 'refs/tags/')"
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 40
+    env:
+      CLASH_TEST_AVD: ClashKsu35
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: emulator-packages
+      - uses: taiki-e/install-action@v2.90.11
+        with:
+          tool: just,uv
+      - name: Open Upterm for a debug re-run
+        if: github.run_attempt != '1' && runner.debug == '1'
+        uses: owenthereal/action-upterm@6c2d60e09009f59cb4c45c88767c78701f14d121 # v2.8.1
+        with:
+          limit-access-to-actor: true
+          detached: true
+          wait-timeout-minutes: 15
+          upterm-version: v0.41.1
+      - name: Prepare disposable API 35 KernelSU AVD
+        run: bash .github/emulator/prepare.sh
+      - name: Run all eight traffic combinations
+        run: just test-emulator --prebuilt
+      - name: Upload emulator JSON report
+        uses: actions/upload-artifact@v7
+        with:
+          name: emulator-report-${{ github.sha }}-${{ github.run_attempt }}
+          path: build/emulator-tests/*/results.json
+          if-no-files-found: error

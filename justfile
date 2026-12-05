@@ -30,7 +30,8 @@ module:
 phone:
   ./gradlew -PphoneArm64=true :app:assembleDebug
 
+[positional-arguments]
 [script("uv", "run", "--no-project", "python")]
-test-emulator:
+test-emulator *args:
   import runpy
   runpy.run_path("traffic-test/emulator", run_name="__main__")
