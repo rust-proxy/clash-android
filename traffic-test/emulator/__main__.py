@@ -312,6 +312,19 @@ def measure(device, case, logs):
 def baseline(device, logs, report, name):
     case = report[name] = dict(mode="off", ipv6=True, fakeIp=False)
     case["network"] = wait_network(device, "off")
+    if name == "before":
+        # Android can report boot complete before it installs a default route for apps.
+        def echo_endpoints_ready():
+            check = ("nc -w 2 10.0.2.2 39007 </dev/null && nc -w 2 fec0::2 39007 </dev/null "
+                     "&& echo ready")
+            return device.shell("run-as", TRAFFIC, "sh", "-c", f"({check}) 2>/dev/null || true") == "ready"
+
+        try:
+            wait_for(echo_endpoints_ready, "both unproxied echo endpoints", 120)
+        except RuntimeError as error:
+            wifi = device.shell("cmd", "wifi", "status")
+            routes = device.shell("ip", "route", "show", "table", "all")
+            raise RuntimeError(f"{error}\n{wifi}\n{routes}") from error
     measure(device, case, logs)
 
 
