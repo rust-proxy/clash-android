@@ -312,7 +312,26 @@ def measure(device, case, logs):
 def baseline(device, logs, report, name):
     case = report[name] = dict(mode="off", ipv6=True, fakeIp=False)
     case["network"] = wait_network(device, "off")
-    measure(device, case, logs)
+    # A fresh AVD can reach sys.boot_completed before Android routes app traffic.
+    # Wait only for the initial unproxied probe. Every matrix case and the final
+    # restoration check must pass on their first measurement.
+    deadline = time.monotonic() + 120
+    while True:
+        try:
+            measure(device, case, logs)
+            return
+        except AssertionError:
+            if name != "before" or time.monotonic() >= deadline:
+                raise
+            results = case["probes"]
+            transient = {"ConnectException", "NoRouteToHostException", "SocketException",
+                         "PortUnreachableException", "DnsException", "timeout"}
+            checks = [results[family][protocol] for family in ("v4", "v6") for protocol in ("tcp", "udp")]
+            checks.append(results["dns"])
+            if not any(check.get("error") in transient for check in checks):
+                raise
+            print("Waiting for the initial unproxied network", flush=True)
+            time.sleep(2)
 
 
 def check_settings(device, mode, ipv6, fake_ip):
